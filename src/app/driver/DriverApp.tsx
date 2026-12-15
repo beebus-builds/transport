@@ -66,6 +66,8 @@ export default function DriverApp({
         body,
         keepalive: true,
       });
+      // Server asked us to slow down — not an error, just skip this tick.
+      if (res.status === 429) return;
       if (!res.ok) throw new Error("HTTP " + res.status);
       lastSent.current = Date.now();
       lastPos.current = { lat, lng };

@@ -168,3 +168,29 @@ $$;
 
 revoke all on function auth_lookup(text) from public;
 
+-- ============================================================================
+--  RATE LIMITING
+--
+--  Serverless has no shared memory across instances, so counters live in
+--  Postgres. One atomic upsert per request: a token bucket that refills by
+--  elapsed wall-clock time. No read-then-write race.
+--
+--  This is infrastructure state, not tenant data — keys are opaque
+--  ("pos:<vehicle uuid>", "login:<ip>"). The permissive policy below is
+--  therefore intentional; only app_runtime holds a grant.
+-- ============================================================================
+
+create table if not exists rate_limits (
+  key        text primary key,
+  tokens     double precision not null,
+  updated_at timestamptz not null default now()
+);
+create index if not exists rate_limits_updated on rate_limits (updated_at);
+
+alter table rate_limits enable row level security;
+
+drop policy if exists runtime_all on rate_limits;
+create policy runtime_all on rate_limits
+  for all using (true) with check (true);
+
+

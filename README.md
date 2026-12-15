@@ -105,6 +105,7 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 | `npm run db:seed` | insert demo tenant + accounts |
 | `node scripts/smoke.mjs` | end-to-end API smoke test |
 | `node scripts/rls-test.mjs` | proves tenants cannot see each other |
+| `node scripts/ratelimit-test.mjs` | proves the token buckets actually bite |
 
 ## API
 
@@ -153,6 +154,26 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 - Passwords use `scrypt` with a per-user salt.
 - Session cookies are `httpOnly`, `sameSite=lax`, and `secure` in production.
 
+### Rate limiting
+
+Counters live in Postgres, not in process memory — Vercel runs many instances and
+in-memory counters are per-instance, so they enforce nothing. Each request does
+one atomic upsert that refills a token bucket by elapsed time:
+
+| Bucket | Burst | Sustained | Why |
+|---|---|---|---|
+| `pos:<vehicle>` | 20 | 12/min | Expected load is 6/min. Absorbs a replayed offline queue, trips on a runaway loop. |
+| `login:acct:<email>` | 10 | 6/min | Brute force on one account, even from rotating IPs. |
+| `login:ip:<ip>` | 100 | 60/min | One host spraying many accounts. |
+
+Login is deliberately **two** buckets. Keying it on IP alone would log out an
+entire depot, school or carrier-NAT block the moment a shift starts — the exact
+places this product runs. The account bucket is the tight one; the IP bucket is
+loose enough to be invisible to real users and still catches spraying.
+
+`429` responses carry `Retry-After`, and the driver app treats them as "skip this
+tick", not as an error, so a throttled driver never sees a failure.
+
 ### Why the role split matters
 
 PostgreSQL **bypasses RLS for table owners**. If the app connected with the
@@ -165,7 +186,6 @@ and grants it only `SELECT/INSERT/UPDATE/DELETE` plus `EXECUTE` on
 
 ### Known limitations (next up)
 
-- Ingest has no per-device rate limit yet (add Upstash Redis or a DB counter).
 - The ETA is distance ÷ assumed city speed — replace with a schedule + history
   engine.
 - The driver app is a PWA; screen-lock suspends browser JS. Wrap in **Capacitor**
@@ -200,6 +220,7 @@ npm run db:seed      # demo tenant + accounts
 - [x] Multi-tenant auth, roles, fleet and driver management
 - [x] Shift (trip) records
 - [x] Postgres RLS for operator tables
+- [x] Rate limiting for ingest and login
 - [ ] GTFS import (routes, stops, schedules)
 - [ ] Schedule-aware ETA engine
 - [ ] Push alerts ("bus is 4 min away")

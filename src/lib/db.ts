@@ -68,3 +68,56 @@ export async function publicLiveBuses(): Promise<any[]> {
   );
   return res.rows;
 }
+
+export type LimitResult = { ok: boolean; retryAfterMs: number };
+
+/**
+ * Token-bucket rate limit, atomic in a single upsert.
+ *
+ * `capacity` is the burst size; `refillPerSec` is the sustained rate. Tokens
+ * are topped up by elapsed wall-clock time, so a burst drains the bucket and
+ * then requests are paced at the refill rate.
+ *
+ * Shared across instances because the counter lives in Postgres.
+ */
+export async function consumeToken(
+  key: string,
+  capacity: number,
+  refillPerSec: number
+): Promise<LimitResult> {
+  const pool = getPool();
+  const { rows } = await pool.query(
+    `insert into rate_limits (key, tokens, updated_at)
+     values ($1, $2::float8 - 1, now())
+     on conflict (key) do update
+       set tokens = least(
+             $2::float8,
+             rate_limits.tokens
+               + extract(epoch from (now() - rate_limits.updated_at)) * $3::float8
+           ) - 1,
+           updated_at = now()
+     returning tokens`,
+    [key, capacity, refillPerSec]
+  );
+
+  const tokens = Number(rows[0].tokens);
+
+  // Opportunistic garbage collection so the table stays bounded. Cheap and
+  // fire-and-forget; a stale key is at worst one extra row.
+  if (Math.random() < 0.01) {
+    pool
+      .query(`delete from rate_limits where updated_at < now() - interval '1 hour'`)
+      .catch(() => {});
+  }
+
+  if (tokens > 0) return { ok: true, retryAfterMs: 0 };
+  const waitSec = (1 - tokens) / refillPerSec;
+  return { ok: false, retryAfterMs: Math.ceil(waitSec * 1000) };
+}
+
+/** Best-effort client IP behind Vercel's proxy. */
+export function clientIp(req: Request): string {
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) return xff.split(",")[0].trim();
+  return req.headers.get("x-real-ip")?.trim() || "unknown";
+}

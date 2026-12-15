@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { withTenant } from "@/lib/db";
+import { withTenant, consumeToken } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -19,6 +19,22 @@ export async function POST(req: Request) {
   const session = await getSession();
   if (!session || session.role !== "driver" || !session.vehicleId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  // Per-vehicle token bucket: burst 20, sustained 0.2/s (12 per minute).
+  // Expected load is 6/min, so this only trips on a runaway loop or abuse,
+  // while still absorbing a replayed offline queue.
+  const limit = await consumeToken(`pos:${session.vehicleId}`, 20, 0.2);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: "rate_limited", retryAfterMs: limit.retryAfterMs },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(Math.ceil(limit.retryAfterMs / 1000) || 1),
+        },
+      }
+    );
   }
 
   let body: Payload;
