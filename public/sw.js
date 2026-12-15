@@ -1,0 +1,205 @@
+/*
+ * Transport service worker — hand-rolled, no dependency.
+ *
+ * Strategies:
+ *  - Navigations: network-first (8s timeout). Public pages (/, /commuter,
+ *    /login) fall back to their last cached copy, then to /offline.html.
+ *    Authenticated dynamic pages (/driver, /operator) are NEVER cached as
+ *    pages — offline they get the offline page, so one user's shell can
+ *    never be served to the next user on a shared device.
+ *  - /api/*: network only, never cached. Live bus positions must not be
+ *    served stale as if fresh, and POSTs (positions, shifts, auth) pass
+ *    straight through.
+ *  - /_next/static/*: cache-first (filenames are content-hashed, immutable).
+ *  - Own icons: stale-while-revalidate.
+ *  - Map data (OpenFreeMap vector tiles/fonts/sprites, OSM raster,
+ *    MapLibre terrain DEMs): cache-first / stale-while-revalidate with an
+ *    entry cap, so a panned-around city stays rendered offline without
+ *    unbounded storage growth.
+ *  - Everything else same-origin (incl. RSC payloads): network only.
+ *
+ * Updates: a new worker waits until the user taps "Refresh" in the update
+ * banner (PwaManager posts SKIP_WAITING), then the page reloads itself.
+ * Bump the cache version strings below when a strategy changes shape.
+ */
+
+const STATIC_CACHE = "transport-static-v1";
+const PAGE_CACHE = "transport-pages-v1";
+const MAP_CACHE = "transport-map-v1";
+const CURRENT_CACHES = [STATIC_CACHE, PAGE_CACHE, MAP_CACHE];
+
+const OFFLINE_URL = "/offline.html";
+const PRECACHE = [
+  OFFLINE_URL,
+  "/icons/icon-192.png",
+  "/icons/icon-512.png",
+  "/icons/icon-maskable-512.png",
+  "/icons/apple-touch-icon.png",
+];
+
+// Public, session-free pages that may be cached for offline reloads.
+const CACHEABLE_PAGES = new Set(["/", "/commuter", "/login"]);
+
+const MAP_HOSTS = new Set([
+  "tiles.openfreemap.org",
+  "demotiles.maplibre.org",
+  "tile.openstreetmap.org",
+]);
+const MAP_CACHE_MAX = 600;
+const NAV_TIMEOUT_MS = 8000;
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(STATIC_CACHE)
+      .then((cache) => cache.addAll(PRECACHE))
+      .catch(() => {})
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => !CURRENT_CACHES.includes(key))
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
+function fetchWithTimeout(request, ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return fetch(request, { signal: controller.signal }).finally(() =>
+    clearTimeout(timer)
+  );
+}
+
+async function trimCache(cacheName, max) {
+  const cache = await caches.open(cacheName);
+  const keys = await cache.keys();
+  // Insertion order = oldest first; drop the excess from the front.
+  await Promise.all(keys.slice(0, keys.length - max).map((k) => cache.delete(k)));
+}
+
+async function cacheFirst(request, cacheName, maxEntries) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response && (response.status === 200 || response.type === "opaque")) {
+    try {
+      await cache.put(request, response.clone());
+      if (maxEntries) void trimCache(cacheName, maxEntries);
+    } catch {
+      /* opaque cross-origin responses can refuse put() in some browsers */
+    }
+  }
+  return response;
+}
+
+async function staleWhileRevalidate(request, cacheName, maxEntries) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request);
+  const network = fetch(request)
+    .then(async (response) => {
+      if (response && (response.status === 200 || response.type === "opaque")) {
+        try {
+          await cache.put(request, response.clone());
+          if (maxEntries) void trimCache(cacheName, maxEntries);
+        } catch {
+          /* ignore cache write failures */
+        }
+      }
+      return response;
+    })
+    .catch(() => cached);
+  return cached || network;
+}
+
+async function handleNavigation(request) {
+  const url = new URL(request.url);
+  const cacheable = CACHEABLE_PAGES.has(url.pathname);
+  try {
+    const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
+    if (cacheable && response && response.ok) {
+      const cache = await caches.open(PAGE_CACHE);
+      await cache.put(request, response.clone());
+    }
+    return response;
+  } catch {
+    if (cacheable) {
+      const cache = await caches.open(PAGE_CACHE);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+    }
+    const cache = await caches.open(STATIC_CACHE);
+    const offline = await cache.match(OFFLINE_URL);
+    return (
+      offline ||
+      new Response("You are offline.", {
+        status: 503,
+        headers: { "Content-Type": "text/plain" },
+      })
+    );
+  }
+}
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+
+  // Non-GET (driver positions, shifts, auth, operator writes) — pass through.
+  if (request.method !== "GET") return;
+
+  const url = new URL(request.url);
+
+  // Cross-origin: only map data is cached; anything else goes to network.
+  if (url.origin !== self.location.origin) {
+    if (MAP_HOSTS.has(url.hostname)) {
+      // Raster/DEM PNG tiles are immutable per coordinate; vector tiles,
+      // TileJSON, glyphs and sprites can change shape upstream, so refresh.
+      const immutable =
+        url.hostname !== "tiles.openfreemap.org" || url.pathname.endsWith(".png");
+      event.respondWith(
+        immutable
+          ? cacheFirst(request, MAP_CACHE, MAP_CACHE_MAX)
+          : staleWhileRevalidate(request, MAP_CACHE, MAP_CACHE_MAX)
+      );
+    }
+    return;
+  }
+
+  // APIs: live positions / auth'd data — never serve from cache.
+  if (url.pathname.startsWith("/api/")) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(handleNavigation(request));
+    return;
+  }
+
+  // Hashed build assets: immutable.
+  if (url.pathname.startsWith("/_next/static/")) {
+    event.respondWith(cacheFirst(request, STATIC_CACHE));
+    return;
+  }
+
+  // Our own icons (also covers the shortcut/manifest icon fetches).
+  if (url.pathname.startsWith("/icons/")) {
+    event.respondWith(staleWhileRevalidate(request, STATIC_CACHE));
+    return;
+  }
+
+  // Everything else same-origin (RSC payloads, dynamic pages' data, …):
+  // network only. Deliberately not cached — see header comment.
+});

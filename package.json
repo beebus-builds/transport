@@ -8,7 +8,8 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "db:push": "node scripts/db-push.mjs",
-    "db:seed": "node scripts/seed.mjs"
+    "db:seed": "node scripts/seed.mjs",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "1.2.2",
@@ -24,6 +25,7 @@
     "@types/react": "19.0.2",
     "@types/react-dom": "19.0.2",
     "pg": "8.13.1",
+    "sharp": "0.35.6",
     "typescript": "5.7.2"
   }
 }

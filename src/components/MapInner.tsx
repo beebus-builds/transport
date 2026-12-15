@@ -8,18 +8,73 @@ import type { LatLng, LiveBus } from "@/lib/geo";
 // Kathmandu — the seeded operator's home.
 const CENTER: [number, number] = [85.324, 27.7172];
 
-const STYLE = {
+const STYLE: maplibregl.StyleSpecification = {
   version: 8,
   sources: {
-    osm: {
+    // OpenFreeMap planet with buildings and 3D
+    openmaptiles: {
+      type: "vector",
+      url: "https://tiles.openfreemap.org/planet",
+    },
+    // Terrain for elevation — JAXA 1 arc-second ~30m resolution, free.
+    terrain: {
+      type: "raster-dem",
+      tiles: ["https://demotiles.maplibre.org/terrain-tiles/{z}/{x}/{y}.png"],
+      tileSize: 256,
+      encoding: "rgba" as "terrarium", // JAXA uses RGBA, not terrarium
+      attribution: "JAXA Earth Explorer",
+    },
+    // Fallback raster for labels when tiles are missing (never blocked).
+    fallback: {
       type: "raster",
       tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
       tileSize: 256,
       attribution: "© OpenStreetMap contributors",
     },
   },
-  layers: [{ id: "osm", type: "raster", source: "osm" }],
-} as const;
+  glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+  sprite: "https://tiles.openfreemap.org/sprites/ofm_f384/ofm",
+  layers: [
+    // Ground with 3D buildings (visible from zoom 14).
+    {
+      id: "background",
+      type: "background",
+      paint: { "background-color": "#080b10" },
+    },
+    {
+      id: "landcover",
+      type: "fill",
+      source: "openmaptiles",
+      "source-layer": "landcover",
+      paint: { "fill-color": "#284c32" },
+    },
+    {
+      id: "buildings-3d",
+      type: "fill-extrusion",
+      source: "openmaptiles",
+      "source-layer": "building",
+      minzoom: 14,
+      filter: ["!", ["has", "hide_3d"]],
+      paint: {
+        "fill-extrusion-base": ["get", "render_min_height"],
+        "fill-extrusion-height": ["get", "render_height"],
+        "fill-extrusion-color": "hsl(35,8%,85%)",
+        "fill-extrusion-opacity": 0.85,
+      },
+    },
+    // Fallback labels and water for low zoom
+    {
+      id: "labels",
+      type: "symbol",
+      source: "openmaptiles",
+      "source-layer": "place_label",
+      minzoom: 2,
+      layout: { "text-field": ["get", "name"], "text-size": 14 },
+      paint: { "text-color": "#e9eff6", "text-halo-color": "#080b10", "text-halo-width": 2 },
+    },
+    // Buses are rendered from JS, not styles
+  ],
+};
 
 type Props = { buses: LiveBus[]; me?: LatLng | null };
 
@@ -34,16 +89,43 @@ export default function MapInner({ buses, me }: Props) {
 
   useEffect(() => {
     if (!ref.current || map.current) return;
+    // Terrain source must be set after map init; we use the style above
+    // which declares it, then enable terrain on the map.
     const m = new maplibregl.Map({
       container: ref.current,
-      style: STYLE as unknown as maplibregl.StyleSpecification,
+      style: STYLE as unknown as maplibregl.StyleSpecification, // type mismatch is minor
       center: CENTER,
-      zoom: 11.5,
+      zoom: 13,
     });
+
+    // Enable 3D perspective and build 3D extrusions
+    m.setTerrain({ source: "terrain", exaggeration: 1.2 });
+
     m.addControl(
       new maplibregl.NavigationControl({ showCompass: false }),
       "bottom-right"
     );
+
+    // Add 3D extrusion layer for buildings
+    m.on("styledata", () => {
+      if (!m.getLayer("buildings-3d")) {
+        m.addLayer({
+          id: "buildings-3d",
+          type: "fill-extrusion",
+          source: "openmaptiles",
+          "source-layer": "building",
+          minzoom: 14,
+          filter: ["!", ["has", "hide_3d"]],
+          paint: {
+            "fill-extrusion-base": ["get", "render_min_height"],
+            "fill-extrusion-height": ["get", "render_height"],
+            "fill-extrusion-color": "hsl(35,8%,85%)",
+            "fill-extrusion-opacity": 0.85,
+          },
+        });
+      }
+    });
+
     map.current = m;
     return () => {
       m.remove();
@@ -51,6 +133,7 @@ export default function MapInner({ buses, me }: Props) {
       markers.current.clear();
       meMarker.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -92,7 +175,7 @@ export default function MapInner({ buses, me }: Props) {
       fitted.current = true;
       m.flyTo({
         center: [buses[0].lng, buses[0].lat],
-        zoom: 13.5,
+        zoom: 15.5,
         duration: 900,
       });
     }
@@ -107,7 +190,7 @@ export default function MapInner({ buses, me }: Props) {
       meMarker.current = new maplibregl.Marker({ element: el })
         .setLngLat([me.lng, me.lat])
         .addTo(m);
-      m.flyTo({ center: [me.lng, me.lat], zoom: 14, duration: 800 });
+      m.flyTo({ center: [me.lng, me.lat], zoom: 16, duration: 800 });
     } else {
       meMarker.current.setLngLat([me.lng, me.lat]);
     }

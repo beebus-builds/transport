@@ -8,6 +8,29 @@ const MIN_MOVE_M = 8;
 const KEEPALIVE_MS = 60_000;
 const OVERHEAD = 250; // approx HTTP/TLS bytes per request
 
+// Offline queue: pings that cannot be delivered are persisted and replayed
+// in order when connectivity returns. Entries older than 15 min are useless
+// for a live map and are dropped rather than replayed.
+const QUEUE_KEY = "transport-position-queue-v1";
+const QUEUE_MAX = 300;
+const QUEUE_MAX_AGE_MS = 15 * 60_000;
+
+type QueuedPing = { body: string; ts: number };
+
+function loadQueue(): QueuedPing[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is QueuedPing =>
+        !!p && typeof p.body === "string" && typeof p.ts === "number"
+    );
+  } catch {
+    return [];
+  }
+}
+
 function haversine(a: number, b: number, c: number, d: number): number {
   const R = 6371000;
   const r = Math.PI / 180;
@@ -34,13 +57,24 @@ export default function DriverApp({
   const [accuracy, setAccuracy] = useState<number | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [queued, setQueued] = useState(0);
 
   const watchId = useRef<number | null>(null);
   const demoTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const lastSent = useRef(0);
-  const lastPos = useRef<{ lat: number; lng: number } | null>(null);
+  const lastQueuedAt = useRef(0);
+  const lastQueuedPos = useRef<{ lat: number; lng: number } | null>(null);
   const seq = useRef(0);
   const tripId = useRef<string | null>(null);
+  const runningRef = useRef(false);
+  const flushing = useRef(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wakeLock = useRef<WakeLockSentinel | null>(null);
+
+  // Lazily restored once (localStorage does not exist during SSR).
+  const queueRef = useRef<QueuedPing[] | null>(null);
+  if (queueRef.current === null) {
+    queueRef.current = loadQueue();
+  }
 
   useEffect(() => {
     if (!startedAt) return;
@@ -48,37 +82,116 @@ export default function DriverApp({
     return () => clearInterval(t);
   }, [startedAt]);
 
-  const send = useCallback(async (lat: number, lng: number, acc: number | null) => {
-    seq.current += 1;
-    const body = JSON.stringify({
-      lat: Number(lat.toFixed(5)),
-      lng: Number(lng.toFixed(5)),
-      accuracy: acc,
-      seq: seq.current,
-      tripId: tripId.current,
-      ts: Date.now(),
-    });
-
+  const persistQueue = useCallback(() => {
+    const q = queueRef.current ?? [];
     try {
-      const res = await fetch("/api/positions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-        keepalive: true,
-      });
-      // Server asked us to slow down — not an error, just skip this tick.
-      if (res.status === 429) return;
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      lastSent.current = Date.now();
-      lastPos.current = { lat, lng };
-      setPings((n) => n + 1);
-      setBytes((b) => b + body.length + OVERHEAD);
-      setAccuracy(acc);
-      setStatus("on");
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
     } catch {
-      setStatus("err");
-      setStatusText("No signal — retrying");
+      /* storage full/blocked — in-memory queue still works this session */
     }
+    setQueued(q.length);
+  }, []);
+
+  // Deliver queued pings oldest-first. A 429 means the server token bucket
+  // is exhausted: keep the queue intact and retry after Retry-After instead
+  // of discarding positions (the live tick simply waits its turn).
+  const flushQueue = useCallback(async () => {
+    if (flushing.current) return;
+    const q = queueRef.current;
+    if (!q || q.length === 0) return;
+    flushing.current = true;
+    try {
+      while (q.length > 0) {
+        const head = q[0];
+        if (Date.now() - head.ts > QUEUE_MAX_AGE_MS) {
+          q.shift();
+          continue;
+        }
+        let res: Response;
+        try {
+          res = await fetch("/api/positions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: head.body,
+            keepalive: true,
+          });
+        } catch {
+          if (runningRef.current) {
+            setStatus("err");
+            setStatusText("No signal — retrying");
+          }
+          break;
+        }
+        if (res.status === 429) {
+          const retryAfterS = Number(res.headers.get("Retry-After")) || 5;
+          if (retryTimer.current) clearTimeout(retryTimer.current);
+          retryTimer.current = setTimeout(
+            () => void flushQueue(),
+            Math.min(Math.max(retryAfterS * 1000, 2000), 30000)
+          );
+          break;
+        }
+        if (!res.ok) {
+          if (runningRef.current) {
+            setStatus("err");
+            setStatusText("No signal — retrying");
+          }
+          break;
+        }
+        q.shift();
+        setPings((n) => n + 1);
+        setBytes((b) => b + head.body.length + OVERHEAD);
+        if (runningRef.current) setStatus("on");
+        persistQueue();
+      }
+    } finally {
+      flushing.current = false;
+      persistQueue();
+    }
+  }, [persistQueue]);
+
+  const send = useCallback(
+    (lat: number, lng: number, acc: number | null) => {
+      seq.current += 1;
+      const ts = Date.now();
+      const body = JSON.stringify({
+        lat: Number(lat.toFixed(5)),
+        lng: Number(lng.toFixed(5)),
+        accuracy: acc,
+        seq: seq.current,
+        tripId: tripId.current,
+        ts,
+      });
+      const q = queueRef.current;
+      if (q) {
+        q.push({ body, ts });
+        // Prune stale entries and cap the queue, oldest first.
+        while (q.length > QUEUE_MAX || (q.length > 0 && ts - q[0].ts > QUEUE_MAX_AGE_MS)) {
+          q.shift();
+        }
+        persistQueue();
+      }
+      setAccuracy(acc);
+      void flushQueue();
+    },
+    [flushQueue, persistQueue]
+  );
+
+  // Keep the screen awake while sharing so the OS does not suspend GPS/JS
+  // when the driver pockets the phone with the screen on… it still suspends
+  // on lock (see README) — this removes the idle-timeout case.
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      if (document.visibilityState !== "visible") return;
+      wakeLock.current = await navigator.wakeLock?.request("screen");
+    } catch {
+      /* not supported / denied — sharing still works */
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    wakeLock.current?.release().catch(() => {});
+    wakeLock.current = null;
   }, []);
 
   const onPosition = useCallback(
@@ -90,14 +203,21 @@ export default function DriverApp({
         : null;
       const t = Date.now();
 
-      if (t - lastSent.current < SEND_EVERY_MS) return;
-      if (lastPos.current) {
-        const moved = haversine(lastPos.current.lat, lastPos.current.lng, lat, lng);
-        if (moved < MIN_MOVE_M && t - lastSent.current < KEEPALIVE_MS) return;
+      if (t - lastQueuedAt.current < SEND_EVERY_MS) return;
+      if (lastQueuedPos.current) {
+        const moved = haversine(
+          lastQueuedPos.current.lat,
+          lastQueuedPos.current.lng,
+          lat,
+          lng
+        );
+        if (moved < MIN_MOVE_M && t - lastQueuedAt.current < KEEPALIVE_MS) return;
       }
 
+      lastQueuedAt.current = t;
+      lastQueuedPos.current = { lat, lng };
       setStatusText("Sharing · live");
-      void send(lat, lng, acc);
+      send(lat, lng, acc);
     },
     [send]
   );
@@ -117,10 +237,13 @@ export default function DriverApp({
   }
 
   async function start() {
+    runningRef.current = true;
     setRunning(true);
     setStartedAt(Date.now());
     setStatus("on");
     setStatusText("Starting GPS…");
+    void acquireWakeLock();
+    void flushQueue(); // anything left over from a previous session
     await beginShift();
 
     if (!("geolocation" in navigator)) {
@@ -150,9 +273,14 @@ export default function DriverApp({
       clearInterval(demoTimer.current);
       demoTimer.current = null;
     }
+    runningRef.current = false;
     setRunning(false);
     setStatus("idle");
     setStatusText("Stopped");
+    releaseWakeLock();
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    // Best-effort final flush so queued pings land before the trip closes.
+    void flushQueue();
 
     const id = tripId.current;
     tripId.current = null;
@@ -166,6 +294,7 @@ export default function DriverApp({
   }
 
   function startDemo() {
+    runningRef.current = true;
     setRunning(true);
     setStartedAt(Date.now());
     setStatus("on");
@@ -184,14 +313,31 @@ export default function DriverApp({
     }, SEND_EVERY_MS);
   }
 
+  // Replay any leftover queue on mount, flush immediately when connectivity
+  // returns, and re-acquire the wake lock when the driver comes back to the
+  // app (the OS releases it automatically on screen lock).
   useEffect(() => {
+    void flushQueue();
+    const onOnline = () => void flushQueue();
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && runningRef.current) {
+        void acquireWakeLock();
+        void flushQueue();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
       if (watchId.current != null) {
         navigator.geolocation.clearWatch(watchId.current);
       }
       if (demoTimer.current) clearInterval(demoTimer.current);
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+      wakeLock.current?.release().catch(() => {});
     };
-  }, []);
+  }, [acquireWakeLock, flushQueue]);
 
   const elapsed = startedAt ? (now - startedAt) / 1000 : 0;
   const projectedBytes =
@@ -211,6 +357,7 @@ export default function DriverApp({
       <div className={`pill ${status === "on" ? "on" : status === "err" ? "err" : ""}`}>
         <span className="dot" />
         {statusText}
+        {queued > 0 ? ` · ${queued} queued` : ""}
       </div>
 
       <button
@@ -251,7 +398,9 @@ export default function DriverApp({
       </div>
 
       <p className="hint">
-        Keep this screen open while driving. Data used by the driver is{" "}
+        Keep this screen open while driving — it stays awake while sharing,
+        and any pings lost to a dead spot are queued and sent automatically
+        when signal returns. Data used by the driver is{" "}
         <strong style={{ color: "var(--text)" }}>zero cost</strong> — the
         operator&apos;s SIM covers it. A full shift uses under 1 MB.
       </p>
