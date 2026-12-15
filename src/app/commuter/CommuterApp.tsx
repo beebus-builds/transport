@@ -189,24 +189,32 @@ export default function CommuterApp() {
   const connectionStale = !online || extraAgeSeconds > 15;
 
   return (
-    <div className="commuter">
+    <main className="commuter" id="main-content">
       <div className="map-wrap">
         <LiveMap buses={buses} me={me} />
       </div>
       <div className="sheet">
-        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12 }}>
-          <h1 className="section-title" style={{ margin: 0, flex: 1 }}>
+        <div className="sheet-head">
+          <h1 aria-live="polite">
             {buses.length === 0
               ? "Waiting for buses"
               : buses.length === 1
                 ? "1 bus on the map"
                 : `${buses.length} buses on the map`}
           </h1>
+          {buses.length > 0 && (
+            <span className="live-badge">
+              <span className="dot" aria-hidden="true" />
+              Live
+            </span>
+          )}
           <button
             className="btn btn-sm"
             onClick={handleRefresh}
             disabled={refreshing}
-            title="Pull to refresh"
+            title="Refresh bus positions"
+            aria-label="Refresh bus positions"
+            aria-busy={refreshing}
           >
             {refreshing ? "↻" : "⟳"}
           </button>
@@ -225,6 +233,7 @@ export default function CommuterApp() {
               className="btn btn-sm"
               onClick={toggleNotify}
               disabled={notify === "busy"}
+              aria-pressed={notify === "on"}
             >
               {notify === "busy"
                 ? "…"
@@ -318,6 +327,6 @@ export default function CommuterApp() {
           </p>
         )}
       </div>
-    </div>
+    </main>
   );
 }

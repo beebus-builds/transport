@@ -17,7 +17,6 @@ export default function LogoutButton() {
   return (
     <button
       className="btn"
-      style={{ padding: "8px 14px" }}
       onClick={onClick}
       disabled={busy}
     >

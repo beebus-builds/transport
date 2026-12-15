@@ -105,6 +105,7 @@ export async function dispatchBusPush(bus: BusPing): Promise<void> {
               sub.id,
             ]).catch(() => {});
           } else {
+            console.warn(`[push] send failed (status ${status ?? "network"})`);
             // Transient failure: release the throttle claim so the next
             // ping (10s later) can retry instead of waiting out the window.
             await publicQuery(
@@ -116,7 +117,9 @@ export async function dispatchBusPush(bus: BusPing): Promise<void> {
         }
       })
     );
-  } catch {
-    /* push is best-effort; ingest already succeeded */
+  } catch (err) {
+    // Push is best-effort (ingest already succeeded) but never silently:
+    // a broken VAPID config should be visible in server logs.
+    console.error("[push] dispatch failed", err);
   }
 }

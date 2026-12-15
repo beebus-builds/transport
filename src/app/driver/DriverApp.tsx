@@ -381,14 +381,12 @@ export default function DriverApp({
     elapsed > 45 && bytes > 0 ? (bytes / elapsed) * (8 * 3600) : null;
 
   return (
-    <div className="driver">
-      <div>
-        <div className="muted" style={{ fontSize: 12, letterSpacing: ".1em" }}>
-          {vehicleLabel}
+    <main className="driver" id="main-content">
+      <div className="driver-head">
+        <div className="vehicle-label">
+          <span aria-hidden="true">●</span> {vehicleLabel}
         </div>
-        <h1 style={{ margin: "6px 0 0", fontSize: 22 }}>
-          {session.name}
-        </h1>
+        <h1>{session.name}</h1>
       </div>
 
       {mustChangePassword && (
@@ -454,8 +452,12 @@ export default function DriverApp({
         </div>
       )}
 
-      <div className={`pill ${status === "on" ? "on" : status === "err" ? "err" : ""}`}>
-        <span className="dot" />
+      <div
+        className={`pill ${status === "on" ? "on" : status === "err" ? "err" : ""}`}
+        role="status"
+        aria-live="polite"
+      >
+        <span className="dot" aria-hidden="true" />
         {statusText}
         {queued > 0 ? ` · ${queued} queued` : ""}
       </div>
@@ -486,8 +488,10 @@ export default function DriverApp({
         className={`big-btn ${running ? "stop" : ""}`}
         onClick={running ? stop : start}
         disabled={!running && !canBroadcast}
+        aria-pressed={running}
+        aria-label={running ? "Stop broadcasting your location" : "Start broadcasting your location"}
       >
-        {running ? "STOP" : "START"}
+        {running ? "■ STOP" : "▶ START"}
       </button>
 
       <div className="stat-row">
@@ -543,6 +547,6 @@ export default function DriverApp({
           ))}
         </ul>
       </details>
-    </div>
+    </main>
   );
 }

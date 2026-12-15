@@ -145,8 +145,8 @@ operator sees the real number, not a claim.
 
 ## Installable PWA
 
-Transport is an installable PWA — no app store, no new dependency. Hand-rolled,
-like the rest of the stack:
+Transport is an installable PWA — no app store. The service worker is
+hand-rolled (no dependency); Web Push sending uses `web-push` server-side:
 
 | Piece | Where |
 |---|---|
@@ -155,6 +155,7 @@ like the rest of the stack:
 | Service worker | `public/sw.js`, registered in production only by `src/components/PwaManager.tsx` |
 | Offline page | `public/offline.html` (zero external assets) |
 | Install / update prompts | `PwaManager` banner; iOS gets Share → Add to Home Screen guidance |
+| Push alerts ("BUS-01 is 4 min away") | `src/lib/push.ts` + `/api/push/subscribe\|unsubscribe`; Notify button on `/commuter` |
 
 Caching policy (`public/sw.js`): hashed `_next/static` assets and map tiles
 (OpenFreeMap vector, OSM raster, MapLibre terrain DEMs) are cached so the map
@@ -169,6 +170,20 @@ Driver-specific: the screen stays awake while sharing (Wake Lock API), and
 pings that fail in a tunnel/dead zone are persisted to a local queue and
 replayed in order when signal returns (paced by the server's `Retry-After`
 when the token bucket bites; entries older than 15 min are dropped).
+
+Push alerts: a commuter taps **Notify me when a bus is close** on `/commuter`
+(location permission + notification permission), which stores a Web Push
+subscription with the rider's location. There is no cron worker — dispatch
+rides driver ingest: every accepted position ping checks nearby subscribers
+and sends "BUS-01 is 4 min away" (same naive ETA as the map) at most once per
+bus per subscriber every 10 minutes. Dead endpoints (404/410) are deleted;
+other failures release the throttle so the next ping retries. Requires
+`VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` (plus the public key again as
+`NEXT_PUBLIC_VAPID_PUBLIC_KEY`, baked in at build time) — without them push
+is disabled and the button hides. Generate a pair with
+`node -e "console.log(require('web-push').generateVAPIDKeys())"`. iOS only
+delivers push to installed PWAs (16.4+); subscriptions without a stored
+location never alert.
 
 ```bash
 npm run build && npm start   # the SW only registers in production builds
@@ -243,6 +258,9 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
   the server, `seq` for ordering, indexed `(vehicle_id, device_ts desc)`.
 - **`public_live_buses`** — a view exposing only `vehicle_id`, `label`, position
   and freshness. No driver identity, no fares. This is what commuters read.
+- **`push_subscriptions` / `push_alerts`** — anonymous commuter Web Push
+  endpoints + rider location, and the per-(subscription, vehicle) throttle
+  stamps. No tenant scope by design; the endpoint itself is the secret.
 
 ## Security notes
 
@@ -273,6 +291,7 @@ one atomic upsert that refills a token bucket by elapsed time:
 | `pos:<vehicle>` | 20 | 12/min | Expected load is 6/min. Absorbs a replayed offline queue, trips on a runaway loop. |
 | `login:acct:<email>` | 10 | 6/min | Brute force on one account, even from rotating IPs. |
 | `login:ip:<ip>` | 100 | 60/min | One host spraying many accounts. |
+| `pushsub:<ip>` | 20 | 1/min | Push subscribe/unsubscribe is a rare user action; this stops table-spraying without ever bothering a real rider. |
 
 Login is deliberately **two** buckets. Keying it on IP alone would log out an
 entire depot, school or carrier-NAT block the moment a shift starts — the exact
@@ -308,6 +327,8 @@ Set these environment variables on the Vercel project:
 APP_DATABASE_URL   # restricted app_runtime connection string — the only DB
                    # credential the running app gets
 AUTH_SECRET        # 32-byte hex, node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY   # optional, enables commuter push alerts
+NEXT_PUBLIC_VAPID_PUBLIC_KEY           # same public key, needed at build time
 ```
 
 Do **not** put the owner `DATABASE_URL` on Vercel. Run migrations locally
@@ -331,8 +352,8 @@ npm run db:seed      # demo tenant + accounts
 - [x] Postgres RLS for operator tables
 - [x] Rate limiting for ingest and login
 - [x] Installable PWA (manifest, service worker, offline shell + map tiles, driver offline queue)
-- [ ] GTFS import (routes, stops, schedules)
-- [ ] Schedule-aware ETA engine
-- [ ] Push alerts ("bus is 4 min away")
+- [x] GTFS import (routes, stops, schedules)
+- [x] Schedule-aware ETA engine
+- [x] Push alerts ("bus is 4 min away") — Web Push dispatched on driver ingest
 - [ ] Tickets and fares
 - [ ] Capacitor shell for background GPS

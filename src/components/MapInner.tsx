@@ -98,8 +98,18 @@ export default function MapInner({ buses, me }: Props) {
       zoom: 13,
     });
 
-    // Enable 3D perspective and build 3D extrusions
-    m.setTerrain({ source: "terrain", exaggeration: 1.2 });
+    // Enable 3D terrain once the style has loaded. Calling setTerrain()
+    // synchronously here throws "Style is not done loading" whenever the
+    // tiles/fonts are slower than this effect — which takes the whole page
+    // down with it — so defer to the load event and never let it break
+    // the map.
+    m.on("load", () => {
+      try {
+        m.setTerrain({ source: "terrain", exaggeration: 1.2 });
+      } catch {
+        /* terrain is decoration; a flat 3D-building map still works */
+      }
+    });
 
     m.addControl(
       new maplibregl.NavigationControl({ showCompass: false }),

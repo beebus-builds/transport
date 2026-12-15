@@ -15,20 +15,22 @@ export default async function LoginPage() {
   return (
     <>
       <TopBar session={null} />
-      <main className="center-screen">
-        <div className="card narrow" style={{ width: "100%", padding: 28 }}>
-          <h1 style={{ margin: "0 0 6px", fontSize: 24 }}>Sign in</h1>
+      <main className="center-screen" id="main-content">
+        <div className="card narrow auth-card">
+          <h1>Sign in</h1>
           <p className="hint" style={{ marginTop: 0, marginBottom: 22 }}>
-            Operator and driver accounts.
+            Operator and driver accounts — riders don&apos;t need an account.
           </p>
           <LoginForm />
-          <p className="hint mt-4" style={{ marginBottom: 0 }}>
-            Demo operator: <code>operator@transport.app</code>
+          <div className="demo-box">
+            <strong style={{ color: "var(--text)" }}>Demo accounts</strong>
             <br />
-            Demo driver: <code>driver1@transport.app</code>
+            Operator: <code>operator@transport.app</code>
+            <br />
+            Driver: <code>driver1@transport.app</code>
             <br />
             Password: <code>transport123</code>
-          </p>
+          </div>
         </div>
       </main>
     </>

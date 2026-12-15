@@ -262,13 +262,11 @@ export default function OperatorDashboard({
   }
 
   return (
-    <div className="dash">
-      <aside className="sidebar">
-        <div>
-          <div className="muted" style={{ fontSize: 12, letterSpacing: ".1em" }}>
-            OPERATOR
-          </div>
-          <h1 style={{ margin: "6px 0 0", fontSize: 20 }}>{operatorName}</h1>
+    <main className="dash" id="main-content">
+      <aside className="sidebar" aria-label="Fleet controls">
+        <div className="sidebar-head">
+          <div className="kicker">Operator console</div>
+          <h1>{operatorName}</h1>
         </div>
 
         <div className="stat-row">
@@ -296,7 +294,7 @@ export default function OperatorDashboard({
           </div>
         </div>
 
-        <div>
+        <div className="panel">
           <h2 className="section-title">Fleet</h2>
           <div className="list">
             {vehicles.length === 0 && (
@@ -323,7 +321,7 @@ export default function OperatorDashboard({
           </div>
         </div>
 
-        <form onSubmit={addBus}>
+        <form onSubmit={addBus} className="panel">
           <h2 className="section-title">Add a bus</h2>
           <div className="field">
             <label htmlFor="bus-label">Label</label>
@@ -406,7 +404,7 @@ export default function OperatorDashboard({
           </div>
         )}
 
-        <form onSubmit={addDriver}>
+        <form onSubmit={addDriver} className="panel">
           <h2 className="section-title">Create a driver account</h2>
           <div className="field">
             <label htmlFor="drv-name">Full name</label>
@@ -508,7 +506,7 @@ export default function OperatorDashboard({
           </button>
         </form>
 
-        <div>
+        <div className="panel">
           <h2 className="section-title">Drivers</h2>
           {driverActionError && <p className="error">{driverActionError}</p>}
           <div className="list">
@@ -609,6 +607,6 @@ export default function OperatorDashboard({
       <div className="map-wrap">
         <LiveMap buses={buses} />
       </div>
-    </div>
+    </main>
   );
 }
