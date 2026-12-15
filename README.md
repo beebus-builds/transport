@@ -2,6 +2,18 @@
 
 A free, multi-tenant platform connecting commuters to the buses that carry them.
 
+**Live:** https://transport-bibash-poudel-s-projects.vercel.app
+
+| | |
+|---|---|
+| Commuter | https://transport-bibash-poudel-s-projects.vercel.app/commuter |
+| Driver | https://transport-bibash-poudel-s-projects.vercel.app/driver |
+| Operator | https://transport-bibash-poudel-s-projects.vercel.app/operator |
+
+Signed-in as an operator, open `/driver` to see it. Signed in as a driver, open
+`/operator` to see it. Both bounce you to the surface for your role.
+
+
 Three surfaces, one shared data core:
 
 ```
