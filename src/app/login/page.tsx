@@ -1,10 +1,13 @@
 import { redirect } from "next/navigation";
 import TopBar from "@/components/TopBar";
-import { getSession } from "@/lib/auth";
+import { resolveSession } from "@/lib/session";
 import LoginForm from "./LoginForm";
 
 export default async function LoginPage() {
-  const session = await getSession();
+  // Live session, not just the JWT: if the operator revoked this account
+  // (deactivated / password reset), the cookie alone must not bounce the
+  // driver between /login and /driver forever — show the sign-in form.
+  const session = await resolveSession();
   if (session) {
     redirect(session.role === "driver" ? "/driver" : "/operator");
   }

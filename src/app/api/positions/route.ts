@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withTenant, consumeToken } from "@/lib/db";
 import { resolveSession } from "@/lib/session";
+import { dispatchBusPush } from "@/lib/push";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -78,6 +79,7 @@ export async function POST(req: Request) {
     ? new Date(Number(body.ts)).toISOString()
     : new Date().toISOString();
 
+  let vehicleLabel = "Your bus";
   await withTenant(session.operatorId, async (q) => {
     await q(
       `insert into positions
@@ -96,6 +98,21 @@ export async function POST(req: Request) {
         deviceTs,
       ]
     );
+    const rows = await q(`select label from vehicles where id = $1 limit 1`, [
+      session.vehicleId,
+    ]);
+    if (rows[0]?.label) vehicleLabel = rows[0].label;
+  });
+
+  // Commuter push alerts ride this ping: no cron worker to babysit, and
+  // alerts fire exactly when a bus actually moves. Best-effort only —
+  // dispatchBusPush never throws, so ingest latency/outcome is unaffected
+  // in substance (a handful of nearby subscribers, throttled per bus).
+  await dispatchBusPush({
+    vehicleId: session.vehicleId,
+    label: vehicleLabel,
+    lat,
+    lng,
   });
 
   return NextResponse.json({ ok: true });

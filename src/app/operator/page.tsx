@@ -63,7 +63,7 @@ export default async function OperatorPage() {
             where operator_id = $1
               and received_ts > now() - interval '15 minutes') as live,
          (select count(*)::int from users
-            where operator_id = $1 and role = 'driver') as drivers,
+            where operator_id = $1 and role = 'driver' and active) as drivers,
          (select count(*)::int from positions
             where operator_id = $1
               and received_ts > now() - interval '24 hours') as pings_today`,

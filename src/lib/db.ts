@@ -59,6 +59,18 @@ export async function authLookup(email: string): Promise<any | null> {
   return res.rows[0] ?? null;
 }
 
+/**
+ * Cross-tenant infrastructure query (push subscriptions/alerts, like
+ * rate_limits). Those tables carry no operator_id by design and their RLS
+ * policies are permissive; only app_runtime holds grants, so the pool being
+ * the restricted role is still the enforcement. Single statements only —
+ * callers needing a transaction use withTenant.
+ */
+export async function publicQuery(text: string, params: any[] = []): Promise<any[]> {
+  const res = await getPool().query(text, params);
+  return res.rows;
+}
+
 /** Public commuter feed: every active bus, no tenant scope by design. */
 export async function publicLiveBuses(): Promise<any[]> {
   const res = await getPool().query(

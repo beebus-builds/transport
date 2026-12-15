@@ -441,11 +441,46 @@ export default function DriverApp({
         </div>
       )}
 
+      {!canBroadcast && running && (
+        <div className="notice-box">
+          <div className="name">Waiting for GPS</div>
+          <p className="hint" style={{ margin: 0 }}>
+            {mustChangePassword
+              ? "Set your password before broadcasting."
+              : !hasVehicle
+                ? "No vehicle assigned."
+                : "Location permission is required."}
+          </p>
+        </div>
+      )}
+
       <div className={`pill ${status === "on" ? "on" : status === "err" ? "err" : ""}`}>
         <span className="dot" />
         {statusText}
         {queued > 0 ? ` · ${queued} queued` : ""}
       </div>
+
+      {running && startedAt && (
+        <div className="stat-row">
+          <div className="stat">
+            <div className="k">Shift duration</div>
+            <div className="v mono">
+              {Math.floor(elapsed / 3600)}h {Math.floor((elapsed % 3600) / 60)}m{" "}
+              <small style={{ color: "var(--muted)" }}>elapsed</small>
+            </div>
+          </div>
+          <div className="stat">
+            <div className="k">Est. data cost</div>
+            <div className="v mono">
+              {projectedBytes == null
+                ? "—"
+                : projectedBytes > 1024 * 1024
+                  ? (projectedBytes / 1024 / 1024).toFixed(1) + " MB"
+                  : Math.round(projectedBytes / 1024) + " KB"}
+            </div>
+          </div>
+        </div>
+      )}
 
       <button
         className={`big-btn ${running ? "stop" : ""}`}
@@ -468,17 +503,7 @@ export default function DriverApp({
           </div>
         </div>
         <div className="stat">
-          <div className="k">Projected shift</div>
-          <div className="v mono">
-            {projectedBytes == null
-              ? "—"
-              : projectedBytes > 1024 * 1024
-                ? (projectedBytes / 1024 / 1024).toFixed(1) + " MB"
-                : Math.round(projectedBytes / 1024) + " KB"}
-          </div>
-        </div>
-        <div className="stat">
-          <div className="k">Accuracy</div>
+          <div className="k">Live pings</div>
           <div className="v mono">
             {accuracy == null ? "—" : Math.round(accuracy) + " m"}
           </div>

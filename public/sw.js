@@ -18,6 +18,9 @@
  *    unbounded storage growth.
  *  - Everything else same-origin (incl. RSC payloads): network only.
  *
+ * Push: "bus is N min away" alerts arrive via the push + notificationclick
+ * handlers below (payloads built server-side in src/lib/push.ts).
+ *
  * Updates: a new worker waits until the user taps "Refresh" in the update
  * banner (PwaManager posts SKIP_WAITING), then the page reloads itself.
  * Bump the cache version strings below when a strategy changes shape.
@@ -78,6 +81,43 @@ self.addEventListener("message", (event) => {
   }
 });
 
+// --- Web Push: "BUS-01 is 4 min away" (payload built in src/lib/push.ts) ---
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { title: "Transport update" };
+  }
+  const title = data.title || "Transport update";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: data.body || "",
+      icon: data.icon || "/icons/icon-192.png",
+      badge: data.badge || "/icons/icon-192.png",
+      tag: data.tag,
+      data: { url: data.url || "/commuter" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/commuter";
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((clients) => {
+        for (const client of clients) {
+          if (new URL(client.url).pathname === url && "focus" in client) {
+            return client.focus();
+          }
+        }
+        return self.clients.openWindow(url);
+      })
+  );
+});
+
 function fetchWithTimeout(request, ms) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
@@ -131,17 +171,25 @@ async function staleWhileRevalidate(request, cacheName, maxEntries) {
 async function handleNavigation(request) {
   const url = new URL(request.url);
   const cacheable = CACHEABLE_PAGES.has(url.pathname);
+  // Cache.put() rejects navigate-mode Request objects in Chrome — key pages
+  // by a plain Request for the same URL instead, and never let a cache
+  // write failure break the navigation itself.
+  const pageKey = new Request(url.href);
   try {
     const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
     if (cacheable && response && response.ok) {
-      const cache = await caches.open(PAGE_CACHE);
-      await cache.put(request, response.clone());
+      try {
+        const cache = await caches.open(PAGE_CACHE);
+        await cache.put(pageKey, response.clone());
+      } catch {
+        /* cache write failed — the live response is what matters */
+      }
     }
     return response;
   } catch {
     if (cacheable) {
       const cache = await caches.open(PAGE_CACHE);
-      const cached = await cache.match(request);
+      const cached = await cache.match(pageKey);
       if (cached) return cached;
     }
     const cache = await caches.open(STATIC_CACHE);

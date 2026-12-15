@@ -219,4 +219,46 @@ drop policy if exists runtime_all on rate_limits;
 create policy runtime_all on rate_limits
   for all using (true) with check (true);
 
+-- ============================================================================
+--  PUSH ALERTS
+--
+--  Commuters are anonymous and cross-tenant (like the public live view), so
+--  subscriptions carry no operator_id. The endpoint URL itself is the
+--  capability secret; only app_runtime holds a grant, and an endpoint can
+--  only be removed by whoever presents it (subscribe/unsubscribe routes).
+--  push_alerts throttles: one alert per (subscription, vehicle) per window,
+--  evaluated on every driver ping (see src/lib/push.ts).
+-- ============================================================================
+
+create table if not exists push_subscriptions (
+  id           uuid primary key default gen_random_uuid(),
+  endpoint     text not null unique,
+  p256dh       text not null,
+  auth         text not null,
+  lat          double precision,              -- rider location; null = no geo alerts
+  lng          double precision,
+  eta_minutes  int not null default 5,        -- alert when a bus is this close (naive ETA)
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  last_seen_at timestamptz not null default now()
+);
+
+create table if not exists push_alerts (
+  subscription_id uuid not null references push_subscriptions(id) on delete cascade,
+  vehicle_id      uuid not null references vehicles(id) on delete cascade,
+  last_alerted_at timestamptz not null default now(),
+  primary key (subscription_id, vehicle_id)
+);
+
+alter table push_subscriptions enable row level security;
+alter table push_alerts enable row level security;
+
+drop policy if exists runtime_all on push_subscriptions;
+create policy runtime_all on push_subscriptions
+  for all using (true) with check (true);
+
+drop policy if exists runtime_all on push_alerts;
+create policy runtime_all on push_alerts
+  for all using (true) with check (true);
+
 
