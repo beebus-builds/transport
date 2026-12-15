@@ -1,13 +1,15 @@
 import { redirect } from "next/navigation";
 import TopBar from "@/components/TopBar";
-import { getSession } from "@/lib/auth";
+import { resolveSession } from "@/lib/session";
 import { withTenant } from "@/lib/db";
 import DriverApp from "./DriverApp";
 
 export const dynamic = "force-dynamic";
 
 export default async function DriverPage() {
-  const session = await getSession();
+  // Live session: deactivation / bus reassignment / password reset by the
+  // operator takes effect here immediately (redirect to sign-in).
+  const session = await resolveSession();
   if (!session) redirect("/login");
   if (session.role !== "driver") redirect("/operator");
 

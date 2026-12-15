@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { withTenant } from "@/lib/db";
-import { getSession } from "@/lib/auth";
+import { requireOperatorSession } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const session = await getSession();
-  if (!session || session.role !== "operator") {
+  const session = await requireOperatorSession();
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

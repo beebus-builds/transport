@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { withTenant, consumeToken } from "@/lib/db";
-import { getSession } from "@/lib/auth";
+import { resolveSession } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,9 +16,23 @@ type Payload = {
 };
 
 export async function POST(req: Request) {
-  const session = await getSession();
-  if (!session || session.role !== "driver" || !session.vehicleId) {
+  // Live session: a deactivated/reassigned driver (session_version bump)
+  // or an operator drops out here on the very next ping.
+  const session = await resolveSession();
+  if (!session || session.role !== "driver") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (session.mustChangePassword) {
+    return NextResponse.json(
+      { error: "password_change_required" },
+      { status: 403 }
+    );
+  }
+  if (!session.vehicleId) {
+    return NextResponse.json(
+      { error: "no_vehicle_assigned" },
+      { status: 403 }
+    );
   }
 
   // Per-vehicle token bucket: burst 20, sustained 0.2/s (12 per minute).

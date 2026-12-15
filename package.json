@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
+    "icons": "node scripts/gen-icons.mjs",
     "db:push": "node scripts/db-push.mjs",
     "db:seed": "node scripts/seed.mjs",
     "smoke": "node scripts/smoke.mjs"

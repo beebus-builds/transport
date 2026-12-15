@@ -1,13 +1,13 @@
 import { redirect } from "next/navigation";
 import TopBar from "@/components/TopBar";
-import { getSession } from "@/lib/auth";
+import { resolveSession } from "@/lib/session";
 import { withTenant } from "@/lib/db";
 import OperatorDashboard from "./OperatorDashboard";
 
 export const dynamic = "force-dynamic";
 
 export default async function OperatorPage() {
-  const session = await getSession();
+  const session = await resolveSession();
   if (!session) redirect("/login");
   if (session.role !== "operator") redirect("/driver");
 
@@ -43,11 +43,15 @@ export default async function OperatorPage() {
     );
 
     const driverRows = await q(
-      `select u.id, u.full_name, u.email, v.label as vehicle_label
+      `select u.id, u.full_name, u.email, u.phone, u.vehicle_id,
+              v.label as vehicle_label, u.active,
+              u.must_change_password, u.created_at, u.last_login_at,
+              c.full_name as created_by_name
        from users u
        left join vehicles v on v.id = u.vehicle_id
+       left join users c on c.id = u.created_by
        where u.operator_id = $1 and u.role = 'driver'
-       order by u.full_name`,
+       order by u.active desc, u.full_name`,
       [session.operatorId]
     );
 

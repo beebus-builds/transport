@@ -1,14 +1,26 @@
 import { NextResponse } from "next/server";
 import { withTenant } from "@/lib/db";
-import { getSession } from "@/lib/auth";
+import { resolveSession } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
-  const session = await getSession();
-  if (!session || session.role !== "driver" || !session.vehicleId) {
+  const session = await resolveSession();
+  if (!session || session.role !== "driver") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (session.mustChangePassword) {
+    return NextResponse.json(
+      { error: "password_change_required" },
+      { status: 403 }
+    );
+  }
+  if (!session.vehicleId) {
+    return NextResponse.json(
+      { error: "no_vehicle_assigned" },
+      { status: 403 }
+    );
   }
 
   let body: { action?: string; tripId?: string };

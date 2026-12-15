@@ -11,6 +11,16 @@ export type Session = {
   role: Role;
   operatorId: string;
   vehicleId: string | null;
+  /**
+   * Matches users.session_version at sign-in. The operator can bump it
+   * (deactivate, reassign bus, reset password) to revoke this cookie
+   * immediately instead of waiting for the 30-day JWT expiry.
+   * Optional so cookies issued before this column existed still verify.
+   */
+  sessionVersion?: number;
+  /** True when the operator handed over a temporary password that the
+   *  driver must replace before broadcasting. */
+  mustChangePassword?: boolean;
 };
 
 const COOKIE = "transport_session";
@@ -57,6 +67,29 @@ export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
   const hash = scryptSync(password, salt, 64).toString("hex");
   return `scrypt$${salt}$${hash}`;
+}
+
+/**
+ * Strong one-time password for operator→driver handover.
+ * Unambiguous alphabet (no 0/O, 1/l/I) so it can be read aloud or copied
+ * from a printed slip. Returned to the operator exactly once at creation /
+ * reset; only its scrypt hash is stored.
+ */
+export function generateTemporaryPassword(length = 14): string {
+  const alphabet =
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  let out = "";
+  while (out.length < length) {
+    const bytes = randomBytes(64);
+    for (const b of bytes) {
+      // Rejection sampling: 224 is the largest multiple of 56 <= 256,
+      // so b % 56 is unbiased for accepted bytes.
+      if (b >= 224) continue;
+      out += alphabet[b % alphabet.length];
+      if (out.length >= length) break;
+    }
+  }
+  return out;
 }
 
 export function verifyPassword(password: string, stored: string): boolean {

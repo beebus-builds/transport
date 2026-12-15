@@ -1,6 +1,6 @@
 import type { MetadataRoute } from "next";
 
-// Served by Next at /manifest.json and linked from the root layout's metadata.
+// Served by Next at /manifest.webmanifest and linked from the root layout.
 // Icons are generated from public/icons/icon.svg via `node scripts/gen-icons.mjs`.
 export default function manifest(): MetadataRoute.Manifest {
   return {

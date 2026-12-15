@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import LiveMap from "@/components/Map";
 import type { LiveBus } from "@/lib/geo";
+import {
+  buildHandoverMessage,
+  DRIVER_CAN,
+  DRIVER_CANNOT,
+  HANDOVER_STEPS,
+} from "@/lib/permissions";
 
 type Vehicle = {
   id: string;
@@ -20,7 +26,14 @@ type Driver = {
   id: string;
   full_name: string;
   email: string;
+  phone: string | null;
+  vehicle_id: string | null;
   vehicle_label: string | null;
+  active: boolean;
+  must_change_password: boolean;
+  created_at: string;
+  created_by_name: string | null;
+  last_login_at: string | null;
 };
 
 type Stats = {
@@ -29,6 +42,15 @@ type Stats = {
   drivers: number;
   pingsToday: number;
   dataTodayKB: number;
+};
+
+type Handover = {
+  driverName: string;
+  email: string;
+  phone: string | null;
+  vehicleLabel: string | null;
+  temporaryPassword: string | null;
+  generated: boolean;
 };
 
 function ageSeconds(ts: string | null): number | null {
@@ -43,6 +65,15 @@ function statusOf(age: number | null): { cls: string; text: string } {
   if (age < 45) return { cls: "live", text: age < 5 ? "live" : age + "s ago" };
   if (age < 180) return { cls: "stale", text: age + "s ago" };
   return { cls: "dead", text: "offline" };
+}
+
+/** Client-side twin of generateTemporaryPassword (server does the same
+ *  when the field is left blank) — unambiguous, readable-aloud alphabet. */
+function randomTemporaryPassword(length = 14): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  const buf = new Uint32Array(length);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => alphabet[n % alphabet.length]).join("");
 }
 
 export default function OperatorDashboard({
@@ -67,10 +98,16 @@ export default function OperatorDashboard({
 
   const [drvName, setDrvName] = useState("");
   const [drvEmail, setDrvEmail] = useState("");
+  const [drvPhone, setDrvPhone] = useState("");
   const [drvPassword, setDrvPassword] = useState("");
   const [drvVehicle, setDrvVehicle] = useState("");
   const [drvError, setDrvError] = useState<string | null>(null);
   const [drvBusy, setDrvBusy] = useState(false);
+
+  const [handover, setHandover] = useState<Handover | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [driverBusyId, setDriverBusyId] = useState<string | null>(null);
+  const [driverActionError, setDriverActionError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -130,13 +167,16 @@ export default function OperatorDashboard({
     e.preventDefault();
     setDrvBusy(true);
     setDrvError(null);
+    const typedPassword = drvPassword;
     const res = await fetch("/api/operator/drivers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         fullName: drvName,
         email: drvEmail,
-        password: drvPassword,
+        phone: drvPhone || null,
+        // Blank = server generates a one-time temporary password.
+        password: typedPassword || undefined,
         vehicleId: drvVehicle || null,
       }),
     });
@@ -146,11 +186,79 @@ export default function OperatorDashboard({
       setDrvError(data.error ?? "Could not add driver");
       return;
     }
+    // Show the handover exactly once: the server-generated temporary
+    // password (if any) or the one the operator just typed.
+    const generated: string | null = data.handover?.temporaryPassword ?? null;
+    setHandover({
+      driverName: data.driver?.full_name ?? drvName,
+      email: data.driver?.email ?? drvEmail,
+      phone: data.driver?.phone ?? (drvPhone || null),
+      vehicleLabel: data.handover?.assignedVehicleLabel ?? null,
+      temporaryPassword: generated ?? (typedPassword || null),
+      generated: generated != null,
+    });
+    setCopied(false);
     setDrvName("");
     setDrvEmail("");
+    setDrvPhone("");
     setDrvPassword("");
     setDrvVehicle("");
     refresh();
+  }
+
+  async function patchDriver(
+    driverId: string,
+    patch: Record<string, unknown>,
+    opts?: { isReset?: boolean }
+  ) {
+    setDriverBusyId(driverId);
+    setDriverActionError(null);
+    const res = await fetch("/api/operator/drivers", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ driverId, ...patch }),
+    });
+    const data = await res.json();
+    setDriverBusyId(null);
+    if (!res.ok) {
+      setDriverActionError(data.error ?? "Could not update driver");
+      return;
+    }
+    if (opts?.isReset) {
+      const d = data.driver as Driver | undefined;
+      const generated: string | null =
+        data.handover?.temporaryPassword ?? null;
+      setHandover({
+        driverName: d?.full_name ?? "Driver",
+        email: d?.email ?? "",
+        phone: d?.phone ?? null,
+        vehicleLabel: data.handover?.assignedVehicleLabel ?? d?.vehicle_label ?? null,
+        temporaryPassword: generated,
+        generated: generated != null,
+      });
+      setCopied(false);
+    }
+    refresh();
+  }
+
+  async function copyHandover() {
+    if (!handover || !handover.temporaryPassword) return;
+    const text = buildHandoverMessage(
+      {
+        fullName: handover.driverName,
+        email: handover.email,
+        phone: handover.phone,
+        vehicleLabel: handover.vehicleLabel,
+      },
+      handover.temporaryPassword,
+      window.location.origin
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      /* clipboard unavailable — the panel text can be read/copied manually */
+    }
   }
 
   return (
@@ -173,7 +281,7 @@ export default function OperatorDashboard({
           </div>
           <div className="stat">
             <div className="k">Drivers</div>
-            <div className="v mono">{stats.drivers}</div>
+            <div className="v mono">{drivers.filter((d) => d.active).length}</div>
           </div>
           <div className="stat">
             <div className="k">Pings today</div>
@@ -244,8 +352,62 @@ export default function OperatorDashboard({
           </button>
         </form>
 
+        {handover && (
+          <div className="handover-box" role="status">
+            <div className="name" style={{ marginBottom: 6 }}>
+              Hand this to {handover.driverName}
+            </div>
+            <div className="handover-row">
+              <span className="meta">Sign in</span>
+              <code>{window.location.origin}/login</code>
+            </div>
+            <div className="handover-row">
+              <span className="meta">Email</span>
+              <code>{handover.email}</code>
+            </div>
+            {handover.phone && (
+              <div className="handover-row">
+                <span className="meta">Phone</span>
+                <code>{handover.phone}</code>
+              </div>
+            )}
+            <div className="handover-row">
+              <span className="meta">Assigned bus</span>
+              <code>{handover.vehicleLabel ?? "none yet — driver cannot broadcast"}</code>
+            </div>
+            <div className="handover-row">
+              <span className="meta">Temporary password</span>
+              <code>{handover.temporaryPassword ?? "(the one you typed)"}</code>
+            </div>
+            <p className="hint" style={{ margin: "8px 0" }}>
+              Shown once only
+              {handover.generated ? " (server-generated)" : ""}. Hand it over
+              in person or by phone — not a group chat. The driver must set
+              their own password at first sign-in before they can broadcast.
+              Lost it? Use <strong>Reset password</strong> below.
+            </p>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={copyHandover}
+                disabled={!handover.temporaryPassword}
+              >
+                {copied ? "Copied ✓" : "Copy handover message"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setHandover(null)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
         <form onSubmit={addDriver}>
-          <h2 className="section-title">Add a driver</h2>
+          <h2 className="section-title">Create a driver account</h2>
           <div className="field">
             <label htmlFor="drv-name">Full name</label>
             <input
@@ -257,26 +419,54 @@ export default function OperatorDashboard({
             />
           </div>
           <div className="field">
-            <label htmlFor="drv-email">Email</label>
+            <label htmlFor="drv-email">Email (sign-in ID)</label>
             <input
               id="drv-email"
               className="input"
               type="email"
+              autoComplete="off"
               value={drvEmail}
               onChange={(e) => setDrvEmail(e.target.value)}
               required
             />
           </div>
           <div className="field">
-            <label htmlFor="drv-pass">Password (8+)</label>
+            <label htmlFor="drv-phone">Phone (optional)</label>
             <input
-              id="drv-pass"
+              id="drv-phone"
               className="input"
-              type="password"
-              value={drvPassword}
-              onChange={(e) => setDrvPassword(e.target.value)}
-              required
+              type="tel"
+              autoComplete="off"
+              placeholder="+977 98XXXXXXXX"
+              value={drvPhone}
+              onChange={(e) => setDrvPhone(e.target.value)}
             />
+          </div>
+          <div className="field">
+            <label htmlFor="drv-pass">Temporary password</label>
+            <div className="row-actions" style={{ alignItems: "stretch" }}>
+              <input
+                id="drv-pass"
+                className="input"
+                type="text"
+                autoComplete="off"
+                placeholder="Leave blank to auto-generate"
+                value={drvPassword}
+                onChange={(e) => setDrvPassword(e.target.value)}
+                style={{ flex: 1 }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setDrvPassword(randomTemporaryPassword())}
+              >
+                Generate
+              </button>
+            </div>
+            <span className="hint">
+              The driver must replace this at first sign-in. Blank = the
+              server generates one and shows it once after creation.
+            </span>
           </div>
           <div className="field">
             <label htmlFor="drv-vehicle">Assigned bus</label>
@@ -286,36 +476,133 @@ export default function OperatorDashboard({
               value={drvVehicle}
               onChange={(e) => setDrvVehicle(e.target.value)}
             >
-              <option value="">— none —</option>
+              <option value="">— none yet (can sign in, cannot broadcast) —</option>
               {vehicles.map((v) => (
                 <option key={v.id} value={v.id}>
                   {v.label}
+                  {v.driver_name ? ` (now: ${v.driver_name})` : ""}
                 </option>
               ))}
             </select>
           </div>
+
+          <div className="perm-box">
+            <div className="name" style={{ fontSize: 13, marginBottom: 6 }}>
+              Rights handed over on creation
+            </div>
+            <ul className="perm-list can">
+              {DRIVER_CAN.map((p) => (
+                <li key={p.id}>{p.label}</li>
+              ))}
+            </ul>
+            <ul className="perm-list cannot">
+              {DRIVER_CANNOT.map((p) => (
+                <li key={p.id}>{p.label}</li>
+              ))}
+            </ul>
+          </div>
+
           {drvError && <p className="error">{drvError}</p>}
           <button className="btn btn-block" disabled={drvBusy}>
-            {drvBusy ? "Adding…" : "Add driver"}
+            {drvBusy ? "Creating…" : "Create driver account"}
           </button>
         </form>
 
         <div>
           <h2 className="section-title">Drivers</h2>
+          {driverActionError && <p className="error">{driverActionError}</p>}
           <div className="list">
             {drivers.length === 0 && (
               <div className="empty">No drivers yet.</div>
             )}
             {drivers.map((d) => (
-              <div className="list-item" key={d.id}>
-                <div>
-                  <div className="name">{d.full_name}</div>
-                  <div className="meta">{d.email}</div>
+              <div
+                className={`list-item list-item-col${d.active ? "" : " inactive"}`}
+                key={d.id}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: 8,
+                  }}
+                >
+                  <div>
+                    <div className="name">{d.full_name}</div>
+                    <div className="meta">
+                      {d.email}
+                      {d.phone ? " · " + d.phone : ""}
+                    </div>
+                    <div className="meta">
+                      {d.vehicle_label ?? "no bus assigned"}
+                      {d.created_by_name ? ` · created by ${d.created_by_name}` : ""}
+                      {d.last_login_at
+                        ? ` · last sign-in ${new Date(d.last_login_at).toLocaleDateString()}`
+                        : " · never signed in"}
+                    </div>
+                  </div>
+                  <span className="row-actions">
+                    {d.must_change_password && (
+                      <span className="badge warn">must set password</span>
+                    )}
+                    <span className={`badge ${d.active ? "on" : "off"}`}>
+                      {d.active ? "active" : "deactivated"}
+                    </span>
+                  </span>
                 </div>
-                <span className="meta">{d.vehicle_label ?? "—"}</span>
+                <div className="row-actions" style={{ marginTop: 8 }}>
+                  <select
+                    className="input driver-bus-select"
+                    aria-label={`Assigned bus for ${d.full_name}`}
+                    value={d.vehicle_id ?? ""}
+                    disabled={driverBusyId === d.id}
+                    onChange={(e) =>
+                      patchDriver(d.id, {
+                        vehicleId: e.target.value || null,
+                      })
+                    }
+                  >
+                    <option value="">— no bus —</option>
+                    {vehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={driverBusyId === d.id}
+                    onClick={() =>
+                      patchDriver(d.id, { resetPassword: true }, { isReset: true })
+                    }
+                  >
+                    Reset password
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={driverBusyId === d.id}
+                    onClick={() =>
+                      patchDriver(d.id, { active: !d.active })
+                    }
+                  >
+                    {driverBusyId === d.id
+                      ? "…"
+                      : d.active
+                        ? "Deactivate"
+                        : "Reactivate"}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
+          <ol className="handover-steps">
+            {HANDOVER_STEPS.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
         </div>
       </aside>
 

@@ -42,8 +42,26 @@ create table if not exists users (
   role          user_role not null,
   vehicle_id    uuid references vehicles(id) on delete set null,
   active        boolean not null default true,
-  created_at    timestamptz not null default now()
+  -- Operator→driver handover bookkeeping:
+  --   must_change_password: a temporary password was handed over; the driver
+  --     must replace it before broadcasting (enforced in /api/positions + /api/shift).
+  --   session_version: bumped to revoke every outstanding cookie at once
+  --     (deactivate, reassign bus, password reset). Sessions carry the
+  --     version they were issued at; see src/lib/session.ts.
+  --   created_by: the operator user who created this account (audit trail).
+  must_change_password boolean not null default false,
+  session_version      int not null default 0,
+  created_by           uuid references users(id) on delete set null,
+  last_login_at        timestamptz,
+  created_at           timestamptz not null default now(),
+  updated_at           timestamptz not null default now()
 );
+-- Existing databases: add the handover columns in place (no-op on fresh DBs).
+alter table users add column if not exists must_change_password boolean not null default false;
+alter table users add column if not exists session_version int not null default 0;
+alter table users add column if not exists created_by uuid references users(id) on delete set null;
+alter table users add column if not exists last_login_at timestamptz;
+alter table users add column if not exists updated_at timestamptz not null default now();
 create index if not exists users_operator on users (operator_id);
 
 -- ---------- shifts ----------------------------------------------------------
@@ -144,23 +162,31 @@ create policy tenant_all on positions
 -- Login happens before a tenant is known, so it needs a controlled way in.
 -- SECURITY DEFINER: runs with the owner's rights (bypassing RLS) but returns
 -- exactly one row for an exact email and nothing else. search_path is pinned.
-create or replace function auth_lookup(p_email text)
+-- DROP first: widening the RETURNS TABLE column list is not allowed by
+-- CREATE OR REPLACE on an existing database.
+drop function if exists auth_lookup(text);
+create function auth_lookup(p_email text)
 returns table (
-  id            uuid,
-  email         text,
-  password_hash text,
-  full_name     text,
-  role          user_role,
-  operator_id   uuid,
-  vehicle_id    uuid,
-  active        boolean
+  id                   uuid,
+  email                text,
+  password_hash        text,
+  full_name            text,
+  phone                text,
+  role                 user_role,
+  operator_id          uuid,
+  vehicle_id           uuid,
+  active               boolean,
+  must_change_password boolean,
+  session_version      int,
+  last_login_at        timestamptz
 )
 language sql
 security definer
 set search_path = public, pg_temp
 stable as $$
-  select u.id, u.email, u.password_hash, u.full_name,
-         u.role, u.operator_id, u.vehicle_id, u.active
+  select u.id, u.email, u.password_hash, u.full_name, u.phone,
+         u.role, u.operator_id, u.vehicle_id, u.active,
+         u.must_change_password, u.session_version, u.last_login_at
   from users u
   where lower(u.email) = lower(p_email)
   limit 1

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authLookup, consumeToken, clientIp } from "@/lib/db";
+import { authLookup, consumeToken, clientIp, withTenant } from "@/lib/db";
 import { setSession, verifyPassword } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -58,6 +58,20 @@ export async function POST(req: Request) {
     );
   }
 
+  // Best-effort audit stamp; a failed update must never block sign-in.
+  try {
+    await withTenant(u.operator_id, (q) =>
+      q(
+        `update users set last_login_at = now(), updated_at = now()
+          where id = $1`,
+        [u.id]
+      )
+    );
+  } catch {
+    /* ignore */
+  }
+
+  const mustChangePassword = Boolean(u.must_change_password);
   await setSession({
     uid: u.id,
     email: u.email,
@@ -65,7 +79,9 @@ export async function POST(req: Request) {
     role: u.role,
     operatorId: u.operator_id,
     vehicleId: u.vehicle_id,
+    sessionVersion: Number(u.session_version ?? 0),
+    mustChangePassword,
   });
 
-  return NextResponse.json({ role: u.role });
+  return NextResponse.json({ role: u.role, mustChangePassword });
 }

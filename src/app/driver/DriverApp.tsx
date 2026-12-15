@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@/lib/auth";
+import { DRIVER_CAN, DRIVER_CANNOT } from "@/lib/permissions";
 
 const SEND_EVERY_MS = 10_000;
 const MIN_MOVE_M = 8;
@@ -58,6 +59,10 @@ export default function DriverApp({
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const [queued, setQueued] = useState(0);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
 
   const watchId = useRef<number | null>(null);
   const demoTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -339,6 +344,38 @@ export default function DriverApp({
     };
   }, [acquireWakeLock, flushQueue]);
 
+  // Handover gates, mirrored by the server (403 on /api/positions and
+  // /api/shift): no broadcasting with a temporary password still in place,
+  // and none without a bus assigned by the operator.
+  const mustChangePassword = Boolean(session.mustChangePassword);
+  const hasVehicle = Boolean(session.vehicleId);
+  const canBroadcast = hasVehicle && !mustChangePassword;
+
+  async function changePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwBusy(true);
+    setPwError(null);
+    try {
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPwError(data.error ?? "Could not change password");
+        setPwBusy(false);
+        return;
+      }
+      // Cookie was reissued at the new session_version — reload so the
+      // server-rendered session (and the START gate) picks it up.
+      window.location.href = "/driver";
+    } catch {
+      setPwError("Network error");
+      setPwBusy(false);
+    }
+  }
+
   const elapsed = startedAt ? (now - startedAt) / 1000 : 0;
   const projectedBytes =
     elapsed > 45 && bytes > 0 ? (bytes / elapsed) * (8 * 3600) : null;
@@ -354,6 +391,56 @@ export default function DriverApp({
         </h1>
       </div>
 
+      {mustChangePassword && (
+        <form onSubmit={changePassword} className="notice-box">
+          <div className="name">Set your own password first</div>
+          <p className="hint" style={{ margin: 0 }}>
+            Your operator handed you a temporary password. Replace it now —
+            broadcasting stays locked until you do, and your old sessions stop
+            working the moment you change it.
+          </p>
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label htmlFor="cur-pass">Temporary password</label>
+            <input
+              id="cur-pass"
+              className="input"
+              type="password"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              required
+            />
+          </div>
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label htmlFor="new-pass">New password (8+)</label>
+            <input
+              id="new-pass"
+              className="input"
+              type="password"
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+            />
+          </div>
+          {pwError && <p className="error">{pwError}</p>}
+          <button className="btn btn-primary btn-block" disabled={pwBusy}>
+            {pwBusy ? "Changing…" : "Set password & continue"}
+          </button>
+        </form>
+      )}
+
+      {!hasVehicle && !mustChangePassword && (
+        <div className="notice-box">
+          <div className="name">No bus assigned yet</div>
+          <p className="hint" style={{ margin: 0 }}>
+            Your account is active, but your operator has not assigned a bus
+            to you. You can sign in, but GPS broadcasting needs an assigned
+            bus — ask your operator to assign one from the operator console.
+          </p>
+        </div>
+      )}
+
       <div className={`pill ${status === "on" ? "on" : status === "err" ? "err" : ""}`}>
         <span className="dot" />
         {statusText}
@@ -363,6 +450,7 @@ export default function DriverApp({
       <button
         className={`big-btn ${running ? "stop" : ""}`}
         onClick={running ? stop : start}
+        disabled={!running && !canBroadcast}
       >
         {running ? "STOP" : "START"}
       </button>
@@ -405,11 +493,31 @@ export default function DriverApp({
         operator&apos;s SIM covers it. A full shift uses under 1 MB.
       </p>
 
-      {!running && (
+      {!running && canBroadcast && (
         <button className="btn btn-block" onClick={startDemo}>
           Run a demo bus instead
         </button>
       )}
+
+      <details className="perm-box">
+        <summary className="name" style={{ fontSize: 13, cursor: "pointer" }}>
+          Your permissions on this account
+        </summary>
+        <ul className="perm-list can" style={{ marginTop: 8 }}>
+          {DRIVER_CAN.map((p) => (
+            <li key={p.id}>
+              {p.label} — <span className="muted">{p.detail}</span>
+            </li>
+          ))}
+        </ul>
+        <ul className="perm-list cannot">
+          {DRIVER_CANNOT.map((p) => (
+            <li key={p.id}>
+              {p.label} — {p.detail}
+            </li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }

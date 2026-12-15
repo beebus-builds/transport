@@ -35,7 +35,7 @@ projection of the same truth.
 | App | Next.js 16 (App Router, TypeScript, React 19) |
 | Database | Neon Postgres (`@neondatabase/serverless` pool, restricted `app_runtime` role) |
 | Auth | Signed HTTP-only JWT cookie (`jose`) + scrypt password hashing |
-| Maps | MapLibre GL + OpenStreetMap raster tiles (no API key, no cost) |
+| Maps | MapLibre GL + OpenFreeMap (buildings + 3D terrain, JAXA DEM) |
 | Hosting | Vercel |
 
 No map SDK bills. No hardware. No per-request database server to babysit.
@@ -51,6 +51,79 @@ No map SDK bills. No hardware. No per-request database server to babysit.
 The commuter view is deliberately *not* tenant-scoped. One app, every bus, is the
 network effect that makes the platform worth using. Operators stay isolated from
 each other; riders see the aggregate map.
+
+## Driver accounts: creation, handover and permissions (in detail)
+
+The operator creates each driver's account; the driver never self-registers.
+The canonical permission lists live in `src/lib/permissions.ts` — the operator
+console renders them, the handover message is built from them, and the API
+routes enforce them.
+
+### Step by step
+
+1. **Operator creates the account** (`/operator` → *Create a driver account*):
+   full name, email (the sign-in ID, globally unique), phone (optional),
+   temporary password, and assigned bus. The password field may be left blank —
+   the server then generates a strong temporary password. Server-side, the
+   account is stamped with:
+   - `role = 'driver'` — hardcoded, never taken from the request body
+   - `operator_id` = the signed-in operator's company — never from the body
+   - `created_by` = the operator user who created it (audit trail in the roster)
+   - `must_change_password = true` — the temporary password is a one-time key
+   - the assigned `vehicle_id` (the operator's own bus; another company's bus
+     id simply does not exist under RLS). One **active** driver per bus.
+2. **Handover**: the creation response returns a one-time `handover` object and
+   the console shows a *“Hand this to …”* panel — sign-in address, email,
+   assigned bus, and the temporary password (shown exactly once; only its
+   scrypt hash is stored) — plus a **Copy handover message** button. The
+   operator hands this over privately (in person / phone call), not in a group
+   chat. Lost it? *Reset password* on the roster issues a new one the same way.
+3. **Driver signs in** at `/login` → lands on `/driver`. Because
+   `must_change_password` is set, the driver app first demands a new password
+   (`POST /api/auth/change-password`); the positions and shift APIs answer
+   `403 password_change_required` until it is changed. Changing the password
+   also bumps `session_version`, instantly revoking any other session that
+   might hold the temporary password.
+4. **Driver broadcasts**: tap **START**. `/api/shift` records the trip and
+   `/api/positions` accepts GPS pings — both stamped server-side with the
+   session's `operator_id`, `vehicle_id` and `driver_id`. The client cannot
+   choose a different bus, driver or company. Without an assigned bus the APIs
+   answer `403 no_vehicle_assigned` (the account can sign in, but not broadcast).
+
+### Permissions handed over
+
+| Driver **can** | Driver **cannot** |
+|---|---|
+| Sign in at `/login`, land on `/driver` | Open `/operator` or call any `/api/operator/*` (401) |
+| Start/stop **their own** shift (`driver_id` = session user) | Add buses, create/edit drivers, see fleet stats or other drivers |
+| Broadcast GPS for the **assigned bus only** (ids stamped from session) | Broadcast as another bus, or for another company (RLS + live session) |
+| Change their own password (required first sign-in) | Change their role, company or assigned bus; escalate to operator |
+| See own name, bus label and data-usage meter | Broadcast before password change / bus assignment (403) |
+
+The operator keeps, inside their own company only: create driver accounts,
+assign/reassign/unassign buses, deactivate/reactivate drivers, reset driver
+passwords, and fleet/stats. Operators cannot see other companies (RLS), cannot
+broadcast as a driver, and cannot create new operator (company) accounts from
+the console — companies are provisioned by the platform administrator.
+
+### Lifecycle: changing or revoking rights
+
+All session checks are **live** (`src/lib/session.ts`): role, bus, active flag
+and `session_version` are re-read from Postgres per request and the cookie's
+version must still match — so operator decisions take effect on the very next
+request, not at the 30-day cookie expiry.
+
+| Operator action | Effect on the driver |
+|---|---|
+| Reassign / unassign bus (`PATCH vehicleId`) | Running shift ended, sessions revoked; new bus applies at next sign-in |
+| Deactivate (`PATCH active=false`) | Sign-in blocked, live sessions revoked, running shift ended; account + history kept (no hard delete) |
+| Reactivate (`PATCH active=true`) | Driver can sign in again with the same credentials |
+| Reset password (`PATCH resetPassword=true`) | Old password + sessions killed, new temporary password returned once, forced change at next sign-in |
+
+`npm run db:push` applies the new `users` columns (`must_change_password`,
+`session_version`, `created_by`, `last_login_at`, `updated_at`) in place;
+existing accounts default to not-forced-change, version 0.
+`node scripts/driver-handover-test.mjs` exercises the whole flow end to end.
 
 ## The data-cost story
 
@@ -69,6 +142,37 @@ the app and tap **START**.
 
 The driver app shows a live data meter and a projected shift cost so the
 operator sees the real number, not a claim.
+
+## Installable PWA
+
+Transport is an installable PWA — no app store, no new dependency. Hand-rolled,
+like the rest of the stack:
+
+| Piece | Where |
+|---|---|
+| Web app manifest (icons, standalone display, commuter/driver/operator shortcuts) | `src/app/manifest.ts` → `/manifest.webmanifest` |
+| Icons (192/512/maskable/Apple) | `public/icons/`, generated from `icon.svg` by `node scripts/gen-icons.mjs` |
+| Service worker | `public/sw.js`, registered in production only by `src/components/PwaManager.tsx` |
+| Offline page | `public/offline.html` (zero external assets) |
+| Install / update prompts | `PwaManager` banner; iOS gets Share → Add to Home Screen guidance |
+
+Caching policy (`public/sw.js`): hashed `_next/static` assets and map tiles
+(OpenFreeMap vector, OSM raster, MapLibre terrain DEMs) are cached so the map
+shell survives a dead spot; public pages (`/`, `/commuter`, `/login`) are
+network-first with a cached fallback. **`/api/*` is never cached** — live bus
+positions must not be served stale as if fresh — and authenticated pages
+(`/driver`, `/operator`) are never cached as pages, so one user's shell can't
+surface for the next user on a shared device. New deploys wait behind a
+"New version available — Refresh" banner rather than swapping mid-shift.
+
+Driver-specific: the screen stays awake while sharing (Wake Lock API), and
+pings that fail in a tunnel/dead zone are persisted to a local queue and
+replayed in order when signal returns (paced by the server's `Retry-After`
+when the token bucket bites; entries older than 15 min are dropped).
+
+```bash
+npm run build && npm start   # the SW only registers in production builds
+```
 
 ## Local development
 
@@ -104,8 +208,10 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 | `npm run db:push` | apply `db/schema.sql` |
 | `npm run db:seed` | insert demo tenant + accounts |
 | `node scripts/smoke.mjs` | end-to-end API smoke test |
+| `node scripts/driver-handover-test.mjs` | operator→driver handover lifecycle (create, forced change, revoke, reset) |
 | `node scripts/rls-test.mjs` | proves tenants cannot see each other |
 | `node scripts/ratelimit-test.mjs` | proves the token buckets actually bite |
+| `node scripts/gen-icons.mjs` | regenerate PWA PNG icons from `public/icons/icon.svg` |
 
 ## API
 
@@ -113,14 +219,16 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 |---|---|---|---|
 | `POST` | `/api/auth/login` | — | sign in, sets session cookie |
 | `POST` | `/api/auth/logout` | — | clear session |
-| `GET` | `/api/auth/me` | — | current session |
-| `POST` | `/api/positions` | driver | ingest one position |
+| `POST` | `/api/auth/change-password` | any user | change own password (clears forced-change, revokes other sessions) |
+| `GET` | `/api/auth/me` | — | current (live) session |
+| `POST` | `/api/positions` | driver | ingest one position (403 until password changed / bus assigned) |
 | `GET` | `/api/live` | public | every live bus |
 | `POST` | `/api/shift` | driver | start / end a shift |
 | `GET` | `/api/operator/vehicles` | operator | fleet + latest position |
 | `POST` | `/api/operator/vehicles` | operator | add a bus |
 | `GET` | `/api/operator/drivers` | operator | driver roster |
-| `POST` | `/api/operator/drivers` | operator | create a driver account |
+| `POST` | `/api/operator/drivers` | operator | create a driver account (+ one-time handover object) |
+| `PATCH` | `/api/operator/drivers` | operator | reassign bus · deactivate/reactivate · reset password |
 | `GET` | `/api/operator/stats` | operator | fleet + data usage |
 
 ## Data model
@@ -188,8 +296,9 @@ and grants it only `SELECT/INSERT/UPDATE/DELETE` plus `EXECUTE` on
 
 - The ETA is distance ÷ assumed city speed — replace with a schedule + history
   engine.
-- The driver app is a PWA; screen-lock suspends browser JS. Wrap in **Capacitor**
-  with `background-geolocation` for always-on production tracking.
+- Even as an installed PWA, screen-lock suspends browser JS (the Wake Lock
+  only covers the idle-timeout case). Wrap in **Capacitor** with
+  `background-geolocation` for always-on production tracking.
 
 ## Deploy
 
@@ -221,6 +330,7 @@ npm run db:seed      # demo tenant + accounts
 - [x] Shift (trip) records
 - [x] Postgres RLS for operator tables
 - [x] Rate limiting for ingest and login
+- [x] Installable PWA (manifest, service worker, offline shell + map tiles, driver offline queue)
 - [ ] GTFS import (routes, stops, schedules)
 - [ ] Schedule-aware ETA engine
 - [ ] Push alerts ("bus is 4 min away")
