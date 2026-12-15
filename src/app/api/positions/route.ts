@@ -1,0 +1,61 @@
+import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getSession } from "@/lib/auth";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+type Payload = {
+  lat?: number;
+  lng?: number;
+  accuracy?: number;
+  speed?: number;
+  seq?: number;
+  tripId?: string | null;
+  ts?: number;
+};
+
+export async function POST(req: Request) {
+  const session = await getSession();
+  if (!session || session.role !== "driver" || !session.vehicleId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let body: Payload;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+
+  const lat = Number(body.lat);
+  const lng = Number(body.lng);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+    return NextResponse.json({ error: "Invalid latitude" }, { status: 400 });
+  }
+  if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+    return NextResponse.json({ error: "Invalid longitude" }, { status: 400 });
+  }
+
+  const accuracy = Number.isFinite(body.accuracy) ? Number(body.accuracy) : null;
+  const speed = Number.isFinite(body.speed) ? Number(body.speed) : null;
+  const seq = Number.isInteger(body.seq) ? Number(body.seq) : 0;
+  const tripId =
+    typeof body.tripId === "string" && body.tripId.length > 0
+      ? body.tripId
+      : null;
+  const deviceTs = Number.isFinite(body.ts)
+    ? new Date(Number(body.ts)).toISOString()
+    : new Date().toISOString();
+
+  const sql = db();
+  await sql`
+    insert into positions
+      (operator_id, vehicle_id, driver_id, trip_id, lat, lng, accuracy, speed, seq, device_ts)
+    values
+      (${session.operatorId}, ${session.vehicleId}, ${session.uid}, ${tripId},
+       ${lat}, ${lng}, ${accuracy}, ${speed}, ${seq}, ${deviceTs})
+  `;
+
+  return NextResponse.json({ ok: true });
+}

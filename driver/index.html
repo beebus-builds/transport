@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Driver</title>
+<!-- No external fonts, no images, no analytics. Zero wasted bytes. -->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #0b0f14; color: #e8eef5;
+    font: 16px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  .wrap { max-width: 420px; margin: 0 auto; padding: 20px 18px 32px;
+    display: flex; flex-direction: column; gap: 18px; min-height: 100%; }
+  h1 { font-size: 15px; font-weight: 600; letter-spacing: .08em;
+    text-transform: uppercase; color: #6b7d8f; margin: 4px 0 0; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
+    padding: 8px 14px; border-radius: 999px; font-size: 14px; font-weight: 600;
+    background: #16202b; color: #8fa3b8; }
+  .pill .dot { width: 9px; height: 9px; border-radius: 50%; background: #566573; }
+  .pill.on { background: #0f2a1d; color: #4ade80; }
+  .pill.on .dot { background: #22c55e; box-shadow: 0 0 0 4px rgba(34,197,94,.18);
+    animation: pulse 1.6s infinite; }
+  .pill.err { background: #2b1417; color: #f87171; }
+  .pill.err .dot { background: #ef4444; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 9px rgba(34,197,94,0); } }
+
+  button.big { width: 100%; padding: 34px 20px; border: 0; border-radius: 20px;
+    font-size: 26px; font-weight: 700; letter-spacing: .02em; cursor: pointer;
+    background: #22c55e; color: #04150a; transition: transform .08s, background .2s; }
+  button.big:active { transform: scale(.985); }
+  button.big.stop { background: #ef4444; color: #1a0505; }
+
+  .field { display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; background: #131c26; border-radius: 14px; padding: 14px 16px; }
+  .field label { font-size: 13px; color: #6b7d8f; text-transform: uppercase;
+    letter-spacing: .06em; }
+  .field input { background: transparent; border: 0; color: #e8eef5; font: inherit;
+    font-weight: 600; text-align: right; width: 60%; outline: none; }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stat { background: #131c26; border-radius: 14px; padding: 14px 16px; }
+  .stat .k { font-size: 11px; text-transform: uppercase; letter-spacing: .07em;
+    color: #6b7d8f; margin-bottom: 6px; }
+  .stat .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat .v small { font-size: 12px; font-weight: 500; color: #6b7d8f; }
+
+  .note { font-size: 13px; color: #6b7d8f; line-height: 1.5; margin-top: auto; }
+  .note b { color: #8fa3b8; }
+  a.sim { color: #4ade80; font-size: 13px; text-decoration: none;
+    border-bottom: 1px dotted #4ade80; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Share location</h1>
+
+  <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Not sharing</span></div>
+
+  <button id="btn" class="big">START</button>
+
+  <div class="field">
+    <label for="driver">Bus</label>
+    <input id="driver" value="BUS-01" autocomplete="off">
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="k">Pings sent</div><div class="v" id="sPings">0</div></div>
+    <div class="stat"><div class="k">Data used</div><div class="v" id="sBytes">0 <small>KB</small></div></div>
+    <div class="stat"><div class="k">Projected shift</div><div class="v" id="sShift">—</div></div>
+    <div class="stat"><div class="k">Accuracy</div><div class="v" id="sAcc">—</div></div>
+  </div>
+
+  <p class="note">
+    Keep this screen open while driving. <b>Data used by the driver: zero cost</b> —
+    the operator's SIM covers it. Typical usage is under 1&nbsp;MB per shift.
+    <br><br>
+    Testing on a laptop? <a class="sim" id="sim">Run a simulated bus</a>
+  </p>
+</div>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var API = location.origin;
+
+  var watchId = null;
+  var seq = 0;
+  var pings = 0;
+  var rawBytes = 0;
+  var wireBytes = 0;       // payload + rough per-request overhead
+  var startedAt = 0;
+  var lastSent = 0;
+  var lastLat = null, lastLng = null;
+  var simTimer = null;
+
+  var SEND_EVERY_MS = 10000;   // 10s
+  var MIN_MOVE_M = 8;          // ignore jitter
+  var KEEPALIVE_MS = 60000;    // still send if parked, so we look alive
+  var OVERHEAD = 250;          // approx bytes of HTTP/TLS per request
+
+  function setPill(state, text) {
+    var p = $('pill');
+    p.className = 'pill' + (state ? ' ' + state : '');
+    $('pillText').textContent = text;
+  }
+
+  function haversine(a, b, c, d) {
+    var R = 6371000, r = Math.PI / 180;
+    var dLat = (c - a) * r, dLng = (d - b) * r;
+    var s = Math.sin(dLat / 2) ** 2 +
+            Math.cos(a * r) * Math.cos(c * r) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(s));
+  }
+
+  function render() {
+    $('sPings').textContent = pings;
+    $('sBytes').innerHTML = (wireBytes / 1024).toFixed(1) + ' <small>KB</small>';
+    $('sAcc').innerHTML = lastAcc != null
+      ? Math.round(lastAcc) + ' <small>m</small>' : '—';
+
+    var elapsed = (Date.now() - startedAt) / 1000;
+    if (elapsed > 45 && wireBytes > 0) {
+      var perShift = (wireBytes / elapsed) * (8 * 3600);
+      $('sShift').innerHTML = perShift > 1024 * 1024
+        ? (perShift / 1024 / 1024).toFixed(1) + ' <small>MB</small>'
+        : Math.round(perShift / 1024) + ' <small>KB</small>';
+    }
+  }
+
+  var lastAcc = null;
+
+  function send(lat, lng, acc) {
+    var payload = {
+      d: ($('driver').value || 'BUS').trim(),
+      t: 'T' + new Date().toISOString().slice(0, 10),
+      a: +lat.toFixed(5),
+      o: +lng.toFixed(5),
+      s: Date.now(),
+      q: ++seq
+    };
+    var body = JSON.stringify(payload);
+    lastAcc = acc;
+
+    return fetch(API + '/api/ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body,
+      keepalive: true
+    }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      pings++;
+      rawBytes += body.length;
+      wireBytes += body.length + OVERHEAD;
+      lastSent = Date.now();
+      lastLat = lat; lastLng = lng;
+      render();
+    }).catch(function () {
+      setPill('err', 'No signal — retrying');
+    });
+  }
+
+  function onPosition(pos) {
+    var lat = pos.coords.latitude, lng = pos.coords.longitude;
+    var acc = pos.coords.accuracy;
+    var now = Date.now();
+
+    if (now - lastSent < SEND_EVERY_MS) return;
+    if (lastLat != null) {
+      var moved = haversine(lastLat, lastLng, lat, lng);
+      if (moved < MIN_MOVE_M && now - lastSent < KEEPALIVE_MS) return;
+    }
+    setPill('on', 'Sharing · live');
+    send(lat, lng, acc);
+  }
+
+  function start() {
+    $('btn').textContent = 'STOP';
+    $('btn').classList.add('stop');
+    startedAt = startedAt || Date.now();
+    setPill('on', 'Starting GPS…');
+
+    if (!navigator.geolocation) {
+      setPill('err', 'No GPS on this device');
+      return;
+    }
+    watchId = navigator.geolocation.watchPosition(onPosition, function (e) {
+      setPill('err', e.code === 1 ? 'Location permission denied' : 'GPS unavailable');
+    }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+  }
+
+  function stop() {
+    if (watchId != null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    $('btn').textContent = 'START';
+    $('btn').classList.remove('stop');
+    setPill('', 'Stopped');
+  }
+
+  $('btn').addEventListener('click', function () {
+    if (watchId == null) start(); else stop();
+  });
+
+  // --- desktop testing: fake a bus driving a loop ---------------------------
+  $('sim').addEventListener('click', function () {
+    if (simTimer) { clearInterval(simTimer); simTimer = null; return; }
+    $('driver').value = 'SIM-' + Math.floor(Math.random() * 90 + 10);
+    var t = 0, baseLat = -1.2864, baseLng = 36.8172;
+    setPill('on', 'Simulating');
+    send(baseLat, baseLng, 5);
+    simTimer = setInterval(function () {
+      t += 0.0009;
+      var lat = baseLat + Math.sin(t * 3) * 0.006;
+      var lng = baseLng + Math.cos(t * 2) * 0.008;
+      send(lat, lng, 5);
+    }, SEND_EVERY_MS);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
