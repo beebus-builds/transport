@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { withTenant } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -18,28 +18,32 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const sql = db();
-
   if (body.action === "start") {
-    // close any dangling shift for this driver
-    await sql`
-      update trips set status = 'ended', ended_at = now()
-      where driver_id = ${session.uid} and status = 'running'
-    `;
-    const rows = (await sql`
-      insert into trips (operator_id, vehicle_id, driver_id)
-      values (${session.operatorId}, ${session.vehicleId}, ${session.uid})
-      returning id
-    `) as Array<{ id: string }>;
-    return NextResponse.json({ tripId: rows[0].id });
+    const tripId = await withTenant(session.operatorId, async (q) => {
+      await q(
+        `update trips set status = 'ended', ended_at = now()
+         where driver_id = $1 and status = 'running'`,
+        [session.uid]
+      );
+      const rows = await q(
+        `insert into trips (operator_id, vehicle_id, driver_id)
+         values ($1,$2,$3) returning id`,
+        [session.operatorId, session.vehicleId, session.uid]
+      );
+      return rows[0].id as string;
+    });
+    return NextResponse.json({ tripId });
   }
 
   if (body.action === "stop") {
     if (body.tripId) {
-      await sql`
-        update trips set status = 'ended', ended_at = now()
-        where id = ${body.tripId} and driver_id = ${session.uid}
-      `;
+      await withTenant(session.operatorId, async (q) => {
+        await q(
+          `update trips set status = 'ended', ended_at = now()
+           where id = $1 and driver_id = $2`,
+          [body.tripId, session.uid]
+        );
+      });
     }
     return NextResponse.json({ ok: true });
   }

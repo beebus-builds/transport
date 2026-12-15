@@ -1,26 +1,16 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { publicLiveBuses } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
  * Public commuter feed: every active bus across every operator.
- * Reads the `public_live_buses` view — no fares, no driver identity.
+ * Reads `public_live_buses`, a deliberately narrow view (no fares, no driver
+ * identity) that runs with the view owner's rights.
  */
 export async function GET() {
-  const sql = db();
-  const rows = (await sql`
-    select vehicle_id, label, lat, lng, age_seconds
-    from public_live_buses
-    order by label
-  `) as Array<{
-    vehicle_id: string;
-    label: string;
-    lat: number;
-    lng: number;
-    age_seconds: number;
-  }>;
+  const rows = await publicLiveBuses();
 
   return NextResponse.json({
     now: Date.now(),

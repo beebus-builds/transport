@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import TopBar from "@/components/TopBar";
 import { getSession } from "@/lib/auth";
-import { db } from "@/lib/db";
+import { withTenant } from "@/lib/db";
 import DriverApp from "./DriverApp";
 
 export const dynamic = "force-dynamic";
@@ -13,10 +13,9 @@ export default async function DriverPage() {
 
   let label = "UNASSIGNED";
   if (session.vehicleId) {
-    const sql = db();
-    const rows = (await sql`
-      select label from vehicles where id = ${session.vehicleId} limit 1
-    `) as Array<{ label: string }>;
+    const rows = await withTenant(session.operatorId, (q) =>
+      q(`select label from vehicles where id = $1 limit 1`, [session.vehicleId])
+    );
     if (rows[0]) label = rows[0].label;
   }
 

@@ -33,7 +33,7 @@ projection of the same truth.
 | Layer | Choice |
 |---|---|
 | App | Next.js 16 (App Router, TypeScript, React 19) |
-| Database | Neon Postgres (`@neondatabase/serverless`, HTTP driver) |
+| Database | Neon Postgres (`@neondatabase/serverless` pool, restricted `app_runtime` role) |
 | Auth | Signed HTTP-only JWT cookie (`jose`) + scrypt password hashing |
 | Maps | MapLibre GL + OpenStreetMap raster tiles (no API key, no cost) |
 | Hosting | Vercel |
@@ -104,6 +104,7 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 | `npm run db:push` | apply `db/schema.sql` |
 | `npm run db:seed` | insert demo tenant + accounts |
 | `node scripts/smoke.mjs` | end-to-end API smoke test |
+| `node scripts/rls-test.mjs` | proves tenants cannot see each other |
 
 ## API
 
@@ -136,18 +137,34 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 
 ## Security notes
 
-- Every operator query is scoped by `operator_id` taken from the **signed
-  session**, never from the request body.
+- **Tenant isolation is enforced by the database, not by the application.**
+  Every tenant table has Row Level Security, and the app connects as
+  `app_runtime` — a role that is *not* the table owner and has `NOBYPASSRLS`.
+  A query that forgets `where operator_id = …` still cannot cross tenants.
+- The tenant is stamped per request with `select set_config('app.operator_id',
+  $1, true)` inside a transaction. `set_config(..., true)` is
+  transaction-local, so it can never leak onto another pooled request.
+- Login happens before a tenant is known, so it goes through `auth_lookup()`, a
+  `SECURITY DEFINER` function with a pinned `search_path` that returns exactly
+  one row for an exact email.
 - Driver ingest is rejected unless the caller is an authenticated driver *with*
   an assigned vehicle.
 - A driver cannot read operator APIs; an operator cannot act as a driver.
 - Passwords use `scrypt` with a per-user salt.
 - Session cookies are `httpOnly`, `sameSite=lax`, and `secure` in production.
 
+### Why the role split matters
+
+PostgreSQL **bypasses RLS for table owners**. If the app connected with the
+owner credentials, every policy would be silently ignored — the classic RLS
+footgun. Migrations and seeding use the owner; the running app never does.
+
+`npm run db:push` creates the role, sets its password from `APP_DB_PASSWORD`,
+and grants it only `SELECT/INSERT/UPDATE/DELETE` plus `EXECUTE` on
+`auth_lookup()`. It cannot `ALTER TABLE`, create roles, or disable RLS.
+
 ### Known limitations (next up)
 
-- Operator table access is enforced in application queries; migrating to
-  Postgres **Row Level Security** with a tenant JWT is the hardening step.
 - Ingest has no per-device rate limit yet (add Upstash Redis or a DB counter).
 - The ETA is distance ÷ assumed city speed — replace with a schedule + history
   engine.
@@ -156,14 +173,24 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 
 ## Deploy
 
-Set two environment variables on the Vercel project:
+Set these environment variables on the Vercel project:
 
 ```
-DATABASE_URL   # Neon pooled connection string
-AUTH_SECRET    # 32-byte hex, e.g. node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+APP_DATABASE_URL   # restricted app_runtime connection string — the only DB
+                   # credential the running app gets
+AUTH_SECRET        # 32-byte hex, node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Then `npm run db:push && npm run db:seed` against the production database once.
+Do **not** put the owner `DATABASE_URL` on Vercel. Run migrations locally
+(where `.env.local` has both):
+
+```bash
+npm run db:push      # schema, RLS, app_runtime role
+npm run db:seed      # demo tenant + accounts
+```
+
+`db:push` needs `DATABASE_URL` and `APP_DB_PASSWORD`; the app only needs
+`APP_DATABASE_URL`.
 
 ## Roadmap
 
@@ -172,7 +199,7 @@ Then `npm run db:push && npm run db:seed` against the production database once.
 - [x] Commuter live map + ETA
 - [x] Multi-tenant auth, roles, fleet and driver management
 - [x] Shift (trip) records
-- [ ] Postgres RLS for operator tables
+- [x] Postgres RLS for operator tables
 - [ ] GTFS import (routes, stops, schedules)
 - [ ] Schedule-aware ETA engine
 - [ ] Push alerts ("bus is 4 min away")

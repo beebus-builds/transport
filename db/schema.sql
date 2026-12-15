@@ -92,13 +92,79 @@ where p.device_ts > now() - interval '15 minutes'
   and v.active
 order by p.vehicle_id, p.device_ts desc;
 
--- ---------- data-cost meter (per operator, last 30 days) --------------------
-create or replace view operator_data_usage as
-select
-  operator_id,
-  count(*)                                   as pings,
-  round(avg(octet_length(lat::text) + octet_length(lng::text) + 48)) as avg_payload_bytes,
-  count(*) * 298                             as estimated_bytes
-from positions
-where received_ts > now() - interval '30 days'
-group by operator_id;
+-- ============================================================================
+--  ROW LEVEL SECURITY
+--
+--  The app connects as the `app_runtime` role (see db-push.mjs), which is NOT
+--  the table owner and has NOSUPERUSER / NOBYPASSRLS, so these policies are
+--  actually enforced. Migrations and seeding run as the owner and bypass them.
+--
+--  A tenant is selected per request by the app with:
+--      select set_config('app.operator_id', <uuid>, true)
+--  inside a transaction. `true` makes it transaction-local, so it can never
+--  leak onto another pooled request.
+-- ============================================================================
+
+create or replace function app_operator_id() returns uuid
+language sql stable as $$
+  select nullif(current_setting('app.operator_id', true), '')::uuid
+$$;
+
+alter table operators enable row level security;
+alter table vehicles  enable row level security;
+alter table users     enable row level security;
+alter table trips     enable row level security;
+alter table positions enable row level security;
+
+drop policy if exists tenant_read on operators;
+create policy tenant_read on operators
+  for select using (id = app_operator_id());
+
+drop policy if exists tenant_all on vehicles;
+create policy tenant_all on vehicles
+  for all using (operator_id = app_operator_id())
+  with check (operator_id = app_operator_id());
+
+drop policy if exists tenant_all on users;
+create policy tenant_all on users
+  for all using (operator_id = app_operator_id())
+  with check (operator_id = app_operator_id());
+
+drop policy if exists tenant_all on trips;
+create policy tenant_all on trips
+  for all using (operator_id = app_operator_id())
+  with check (operator_id = app_operator_id());
+
+drop policy if exists tenant_all on positions;
+create policy tenant_all on positions
+  for all using (operator_id = app_operator_id())
+  with check (operator_id = app_operator_id());
+
+-- ---------- authentication lookup -------------------------------------------
+-- Login happens before a tenant is known, so it needs a controlled way in.
+-- SECURITY DEFINER: runs with the owner's rights (bypassing RLS) but returns
+-- exactly one row for an exact email and nothing else. search_path is pinned.
+create or replace function auth_lookup(p_email text)
+returns table (
+  id            uuid,
+  email         text,
+  password_hash text,
+  full_name     text,
+  role          user_role,
+  operator_id   uuid,
+  vehicle_id    uuid,
+  active        boolean
+)
+language sql
+security definer
+set search_path = public, pg_temp
+stable as $$
+  select u.id, u.email, u.password_hash, u.full_name,
+         u.role, u.operator_id, u.vehicle_id, u.active
+  from users u
+  where lower(u.email) = lower(p_email)
+  limit 1
+$$;
+
+revoke all on function auth_lookup(text) from public;
+

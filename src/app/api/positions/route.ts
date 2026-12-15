@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { withTenant } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -48,14 +48,25 @@ export async function POST(req: Request) {
     ? new Date(Number(body.ts)).toISOString()
     : new Date().toISOString();
 
-  const sql = db();
-  await sql`
-    insert into positions
-      (operator_id, vehicle_id, driver_id, trip_id, lat, lng, accuracy, speed, seq, device_ts)
-    values
-      (${session.operatorId}, ${session.vehicleId}, ${session.uid}, ${tripId},
-       ${lat}, ${lng}, ${accuracy}, ${speed}, ${seq}, ${deviceTs})
-  `;
+  await withTenant(session.operatorId, async (q) => {
+    await q(
+      `insert into positions
+         (operator_id, vehicle_id, driver_id, trip_id, lat, lng, accuracy, speed, seq, device_ts)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [
+        session.operatorId,
+        session.vehicleId,
+        session.uid,
+        tripId,
+        lat,
+        lng,
+        accuracy,
+        speed,
+        seq,
+        deviceTs,
+      ]
+    );
+  });
 
   return NextResponse.json({ ok: true });
 }

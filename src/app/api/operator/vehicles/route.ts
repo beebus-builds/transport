@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { withTenant } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -17,36 +17,34 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const sql = db();
-  const rows = (await sql`
-    select
-      v.id, v.label, v.plate, v.capacity, v.active,
-      lp.lat, lp.lng, lp.received_ts,
-      u.full_name as driver_name
-    from vehicles v
-    left join lateral (
-      select lat, lng, received_ts
-      from positions p
-      where p.vehicle_id = v.id
-      order by p.device_ts desc
-      limit 1
-    ) lp on true
-    left join users u on u.vehicle_id = v.id and u.role = 'driver'
-    where v.operator_id = ${session.operatorId}
-    order by v.label
-  `) as Array<{
-    id: string;
-    label: string;
-    plate: string | null;
-    capacity: number;
-    active: boolean;
-    lat: number | null;
-    lng: number | null;
-    received_ts: string | null;
-    driver_name: string | null;
-  }>;
+  const vehicles = await withTenant(session.operatorId, (q) =>
+    q(
+      `select
+         v.id, v.label, v.plate, v.capacity, v.active,
+         lp.lat, lp.lng, lp.received_ts,
+         d.full_name as driver_name
+       from vehicles v
+       left join lateral (
+         select lat, lng, received_ts
+         from positions p
+         where p.vehicle_id = v.id
+         order by p.device_ts desc
+         limit 1
+       ) lp on true
+       left join lateral (
+         select full_name
+         from users u
+         where u.vehicle_id = v.id and u.role = 'driver'
+         order by u.full_name
+         limit 1
+       ) d on true
+       where v.operator_id = $1
+       order by v.label`,
+      [session.operatorId]
+    )
+  );
 
-  return NextResponse.json({ vehicles: rows });
+  return NextResponse.json({ vehicles });
 }
 
 export async function POST(req: Request) {
@@ -72,13 +70,15 @@ export async function POST(req: Request) {
       ? Number(body.capacity)
       : 33;
 
-  const sql = db();
   try {
-    const rows = (await sql`
-      insert into vehicles (operator_id, label, plate, capacity)
-      values (${session.operatorId}, ${label}, ${plate}, ${capacity})
-      returning id, label, plate, capacity, active
-    `) as Array<unknown>;
+    const rows = await withTenant(session.operatorId, (q) =>
+      q(
+        `insert into vehicles (operator_id, label, plate, capacity)
+         values ($1,$2,$3,$4)
+         returning id, label, plate, capacity, active`,
+        [session.operatorId, label, plate, capacity]
+      )
+    );
     return NextResponse.json({ vehicle: rows[0] }, { status: 201 });
   } catch (err) {
     const message =

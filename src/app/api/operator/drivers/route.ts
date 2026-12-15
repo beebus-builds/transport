@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { withTenant } from "@/lib/db";
 import { getSession, hashPassword } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -17,22 +17,18 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const sql = db();
-  const rows = (await sql`
-    select u.id, u.full_name, u.email, u.created_at, v.label as vehicle_label
-    from users u
-    left join vehicles v on v.id = u.vehicle_id
-    where u.operator_id = ${session.operatorId} and u.role = 'driver'
-    order by u.full_name
-  `) as Array<{
-    id: string;
-    full_name: string;
-    email: string;
-    created_at: string;
-    vehicle_label: string | null;
-  }>;
+  const drivers = await withTenant(session.operatorId, (q) =>
+    q(
+      `select u.id, u.full_name, u.email, v.label as vehicle_label
+       from users u
+       left join vehicles v on v.id = u.vehicle_id
+       where u.operator_id = $1 and u.role = 'driver'
+       order by u.full_name`,
+      [session.operatorId]
+    )
+  );
 
-  return NextResponse.json({ drivers: rows });
+  return NextResponse.json({ drivers });
 }
 
 export async function POST(req: Request) {
@@ -72,29 +68,26 @@ export async function POST(req: Request) {
       ? body.vehicleId
       : null;
 
-  const sql = db();
-
-  // a driver may only be assigned a vehicle in the caller's own tenant
-  if (vehicleId) {
-    const owned = (await sql`
-      select 1 from vehicles
-      where id = ${vehicleId} and operator_id = ${session.operatorId}
-      limit 1
-    `) as Array<unknown>;
-    if (owned.length === 0) {
-      return NextResponse.json({ error: "Unknown vehicle" }, { status: 400 });
-    }
-  }
-
   try {
-    const rows = (await sql`
-      insert into users (operator_id, email, password_hash, full_name, role, vehicle_id)
-      values (${session.operatorId}, ${email}, ${hashPassword(password)}, ${fullName},
-              'driver', ${vehicleId})
-      returning id, full_name, email
-    `) as Array<unknown>;
+    const rows = await withTenant(session.operatorId, async (q) => {
+      // RLS already scopes this to the caller's tenant, so a vehicle ID from
+      // another operator simply returns nothing.
+      if (vehicleId) {
+        const owned = await q(`select 1 from vehicles where id = $1`, [vehicleId]);
+        if (owned.length === 0) throw new Error("UNKNOWN_VEHICLE");
+      }
+      return q(
+        `insert into users (operator_id, email, password_hash, full_name, role, vehicle_id)
+         values ($1,$2,$3,$4,'driver',$5)
+         returning id, full_name, email`,
+        [session.operatorId, email, hashPassword(password), fullName, vehicleId]
+      );
+    });
     return NextResponse.json({ driver: rows[0] }, { status: 201 });
   } catch (err) {
+    if (err instanceof Error && err.message === "UNKNOWN_VEHICLE") {
+      return NextResponse.json({ error: "Unknown vehicle" }, { status: 400 });
+    }
     const message =
       err instanceof Error && /unique/i.test(err.message)
         ? "That email is already registered"
