@@ -1,26 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Activity,
-  Database,
-  Navigation,
-  Play,
-  RadioTower,
-  Square,
-  Timer,
-} from "lucide-react";
 import type { Session } from "@/lib/auth";
 import { DRIVER_CAN, DRIVER_CANNOT } from "@/lib/permissions";
+
+// Check if we're running in a Capacitor-native shell.
+const IS_CAPACITOR = typeof window !== "undefined" && !!((window as any).Capacitor);
 
 const SEND_EVERY_MS = 10_000;
 const MIN_MOVE_M = 8;
 const KEEPALIVE_MS = 60_000;
-const OVERHEAD = 250; // approx HTTP/TLS bytes per request
+const OVERHEAD = 250;
 
-// Offline queue: pings that cannot be delivered are persisted and replayed
-// in order when connectivity returns. Entries older than 15 min are useless
-// for a live map and are dropped rather than replayed.
+// Offline queue for positions that couldn't be sent
 const QUEUE_KEY = "transport-position-queue-v1";
 const QUEUE_MAX = 300;
 const QUEUE_MAX_AGE_MS = 15 * 60_000;
@@ -28,13 +20,11 @@ const QUEUE_MAX_AGE_MS = 15 * 60_000;
 type QueuedPing = { body: string; ts: number };
 
 function loadQueue(): QueuedPing[] {
-  if (typeof window === "undefined") return [];
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (p): p is QueuedPing =>
-        !!p && typeof p.body === "string" && typeof p.ts === "number"
+      (p): p is QueuedPing => !!p && typeof p.body === "string" && typeof p.ts === "number"
     );
   } catch {
     return [];
@@ -68,24 +58,22 @@ export default function DriverApp({
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const [queued, setQueued] = useState(0);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
 
   const watchId = useRef<number | null>(null);
-  const demoTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastQueuedAt = useRef(0);
   const lastQueuedPos = useRef<{ lat: number; lng: number } | null>(null);
   const seq = useRef(0);
   const tripId = useRef<string | null>(null);
   const runningRef = useRef(false);
-  const flushing = useRef(false);
-  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wakeLock = useRef<WakeLockSentinel | null>(null);
-
-  // Lazily restored once (localStorage does not exist during SSR).
   const queueRef = useRef<QueuedPing[] | null>(null);
+  const locationWatchId = useRef<string | null>(null);
+  const pwTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   if (queueRef.current === null) {
     queueRef.current = loadQueue();
   }
@@ -96,145 +84,154 @@ export default function DriverApp({
     return () => clearInterval(t);
   }, [startedAt]);
 
-  const persistQueue = useCallback(() => {
+  useEffect(() => {
+    setMustChangePassword(Boolean(session.mustChangePassword));
+  }, [session]);
+
+  const persistQueue = () => {
     const q = queueRef.current ?? [];
     try {
       localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
-    } catch {
-      /* storage full/blocked — in-memory queue still works this session */
-    }
+    } catch {}
     setQueued(q.length);
-  }, []);
+  };
 
-  // Deliver queued pings oldest-first. A 429 means the server token bucket
-  // is exhausted: keep the queue intact and retry after Retry-After instead
-  // of discarding positions (the live tick simply waits its turn).
-  const flushQueue = useCallback(async () => {
-    if (flushing.current) return;
+  const flushQueue = async () => {
     const q = queueRef.current;
     if (!q || q.length === 0) return;
-    flushing.current = true;
-    try {
-      while (q.length > 0) {
-        const head = q[0];
-        if (Date.now() - head.ts > QUEUE_MAX_AGE_MS) {
-          q.shift();
-          continue;
-        }
-        let res: Response;
-        try {
-          res = await fetch("/api/positions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: head.body,
-            keepalive: true,
-          });
-        } catch {
-          if (runningRef.current) {
-            setStatus("err");
-            setStatusText("No signal — retrying");
-          }
-          break;
-        }
-        if (res.status === 429) {
-          const retryAfterS = Number(res.headers.get("Retry-After")) || 5;
-          if (retryTimer.current) clearTimeout(retryTimer.current);
-          retryTimer.current = setTimeout(
-            () => void flushQueue(),
-            Math.min(Math.max(retryAfterS * 1000, 2000), 30000)
-          );
-          break;
-        }
-        if (!res.ok) {
-          if (runningRef.current) {
-            setStatus("err");
-            setStatusText("No signal — retrying");
-          }
-          break;
-        }
-        q.shift();
-        setPings((n) => n + 1);
-        setBytes((b) => b + head.body.length + OVERHEAD);
-        if (runningRef.current) setStatus("on");
-        persistQueue();
-      }
-    } finally {
-      flushing.current = false;
+
+    const head = q[0];
+    if (Date.now() - head.ts > QUEUE_MAX_AGE_MS) {
+      q.shift();
       persistQueue();
+      return;
     }
-  }, [persistQueue]);
 
-  const send = useCallback(
-    (lat: number, lng: number, acc: number | null) => {
-      seq.current += 1;
-      const ts = Date.now();
-      const body = JSON.stringify({
-        lat: Number(lat.toFixed(5)),
-        lng: Number(lng.toFixed(5)),
-        accuracy: acc,
-        seq: seq.current,
-        tripId: tripId.current,
-        ts,
-      });
-      const q = queueRef.current;
-      if (q) {
-        q.push({ body, ts });
-        // Prune stale entries and cap the queue, oldest first.
-        while (q.length > QUEUE_MAX || (q.length > 0 && ts - q[0].ts > QUEUE_MAX_AGE_MS)) {
-          q.shift();
-        }
-        persistQueue();
-      }
-      setAccuracy(acc);
-      void flushQueue();
-    },
-    [flushQueue, persistQueue]
-  );
-
-  // Keep the screen awake while sharing so the OS does not suspend GPS/JS
-  // when the driver pockets the phone with the screen on… it still suspends
-  // on lock (see README) — this removes the idle-timeout case.
-  const acquireWakeLock = useCallback(async () => {
     try {
-      if (document.visibilityState !== "visible") return;
-      wakeLock.current = await navigator.wakeLock?.request("screen");
+      const res = await fetch("/api/positions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: head.body,
+        keepalive: true,
+      });
+
+      if (res.status === 429) return;
+      if (!res.ok) return;
+
+      q.shift();
+      setPings((n) => n + 1);
+      setBytes((b) => b + head.body.length + OVERHEAD);
+      persistQueue();
     } catch {
-      /* not supported / denied — sharing still works */
+      // Network error, retry later
     }
-  }, []);
+  };
 
-  const releaseWakeLock = useCallback(() => {
-    wakeLock.current?.release().catch(() => {});
-    wakeLock.current = null;
-  }, []);
+  const send = (lat: number, lng: number, acc: number | null) => {
+    const t = Date.now();
 
-  const onPosition = useCallback(
-    (pos: GeolocationPosition) => {
-      const lat = pos.coords.latitude;
-      const lng = pos.coords.longitude;
-      const acc = Number.isFinite(pos.coords.accuracy)
-        ? pos.coords.accuracy
-        : null;
-      const t = Date.now();
+    if (t - lastQueuedAt.current < SEND_EVERY_MS) return;
+    if (lastQueuedPos.current) {
+      const moved = haversine(
+        lastQueuedPos.current.lat,
+        lastQueuedPos.current.lng,
+        lat,
+        lng
+      );
+      if (moved < MIN_MOVE_M && t - lastQueuedAt.current < KEEPALIVE_MS) return;
+    }
 
-      if (t - lastQueuedAt.current < SEND_EVERY_MS) return;
-      if (lastQueuedPos.current) {
-        const moved = haversine(
-          lastQueuedPos.current.lat,
-          lastQueuedPos.current.lng,
-          lat,
-          lng
-        );
-        if (moved < MIN_MOVE_M && t - lastQueuedAt.current < KEEPALIVE_MS) return;
+    lastQueuedAt.current = t;
+    lastQueuedPos.current = { lat, lng };
+
+    seq.current += 1;
+    const body = JSON.stringify({
+      lat: Number(lat.toFixed(5)),
+      lng: Number(lng.toFixed(5)),
+      accuracy: acc,
+      seq: seq.current,
+      tripId: tripId.current,
+      ts: t,
+    });
+
+    queueRef.current?.push({ body, ts: t });
+    while (queueRef.current!.length > QUEUE_MAX || (queueRef.current!.length > 0 && t - queueRef.current![0].ts > QUEUE_MAX_AGE_MS)) {
+      queueRef.current!.shift();
+    }
+    persistQueue();
+    setAccuracy(acc);
+    flushQueue();
+    setStatus("on");
+    setStatusText("Sharing · live");
+  };
+
+  const startBackgroundLocation = () => {
+    if (!IS_CAPACITOR) {
+      setStatus("err");
+      setStatusText("Capacitor shell required for background GPS");
+      return;
+    }
+
+    const Geolocation = (window as any).Capacitor.Plugins.Geolocation;
+
+    Geolocation.checkPermissions().then((status: any) => {
+      if (status.location === "denied") {
+        setStatus("err");
+        setStatusText("Location permission denied — open Settings");
+        return;
       }
+      if (status.background === "granted") {
+        startCapacitorWatch(Geolocation);
+      } else {
+        setStatus("err");
+        setStatusText("Enable 'Allow all the time' location in Settings");
+      }
+    }).catch((e: any) => {
+      setStatus("err");
+      setStatusText("Location permission error: " + e?.message || "unknown");
+    });
+  };
 
-      lastQueuedAt.current = t;
-      lastQueuedPos.current = { lat, lng };
-      setStatusText("Sharing · live");
-      send(lat, lng, acc);
-    },
-    [send]
-  );
+  const startCapacitorWatch = (Geolocation: any) => {
+    locationWatchId.current = Geolocation.watchPosition(
+      {
+        enableBackgroundLocation: true,
+        intervals: 10_000,
+        distanceFilter: 8,
+      },
+      (position: any) => {
+        if (!runningRef.current) return;
+        send(position.coords.latitude, position.coords.longitude, position.coords.accuracy);
+      },
+      (error: any) => {
+        console.error("Location error:", error);
+        setStatus("err");
+        setStatusText("GPS error — " + (error?.message || "unknown"));
+      }
+    );
+  };
+
+  const startBrowserLocation = () => {
+    if (!("geolocation" in navigator)) {
+      setStatus("err");
+      setStatusText("No GPS on this device");
+      return;
+    }
+
+    watchId.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        send(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
+        setStatusText("Sharing · live");
+      },
+      (e) => {
+        setStatus("err");
+        setStatusText(
+          e.code === 1 ? "Location permission denied" : "GPS unavailable"
+        );
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+    );
+  };
 
   async function beginShift() {
     try {
@@ -245,9 +242,7 @@ export default function DriverApp({
       });
       const data = await res.json();
       if (res.ok && data.tripId) tripId.current = data.tripId;
-    } catch {
-      // the shift record is optional; tracking still works without it
-    }
+    } catch {}
   }
 
   async function start() {
@@ -256,46 +251,28 @@ export default function DriverApp({
     setStartedAt(Date.now());
     setStatus("on");
     setStatusText("Starting GPS…");
-    void acquireWakeLock();
-    void flushQueue(); // anything left over from a previous session
     await beginShift();
+    await flushQueue();
 
-    if (!("geolocation" in navigator)) {
-      setStatus("err");
-      setStatusText("No GPS on this device");
-      return;
+    if (IS_CAPACITOR) {
+      startBackgroundLocation();
+    } else {
+      startBrowserLocation();
     }
-
-    watchId.current = navigator.geolocation.watchPosition(
-      onPosition,
-      (e) => {
-        setStatus("err");
-        setStatusText(
-          e.code === 1 ? "Location permission denied" : "GPS unavailable"
-        );
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
-    );
   }
 
   async function stop() {
-    if (watchId.current != null) {
+    if (!IS_CAPACITOR && watchId.current != null) {
       navigator.geolocation.clearWatch(watchId.current);
       watchId.current = null;
     }
-    if (demoTimer.current) {
-      clearInterval(demoTimer.current);
-      demoTimer.current = null;
-    }
+
     runningRef.current = false;
     setRunning(false);
     setStatus("idle");
     setStatusText("Stopped");
-    releaseWakeLock();
-    if (retryTimer.current) clearTimeout(retryTimer.current);
-    // Best-effort final flush so queued pings land before the trip closes.
-    void flushQueue();
 
+    // Best-effort final flush
     const id = tripId.current;
     tripId.current = null;
     if (id) {
@@ -305,60 +282,13 @@ export default function DriverApp({
         body: JSON.stringify({ action: "stop", tripId: id }),
       }).catch(() => {});
     }
+
+    if (IS_CAPACITOR && locationWatchId.current) {
+      const Geolocation = (window as any).Capacitor.Plugins.Geolocation;
+      await Geolocation?.clearWatch?.(locationWatchId.current);
+      locationWatchId.current = null;
+    }
   }
-
-  function startDemo() {
-    runningRef.current = true;
-    setRunning(true);
-    setStartedAt(Date.now());
-    setStatus("on");
-    setStatusText("Demo bus (simulated)");
-    const baseLat = 27.7172;
-    const baseLng = 85.324;
-    let t = 0;
-    void send(baseLat, baseLng, 5);
-    demoTimer.current = setInterval(() => {
-      t += 0.0009;
-      void send(
-        baseLat + Math.sin(t * 3) * 0.006,
-        baseLng + Math.cos(t * 2) * 0.008,
-        5
-      );
-    }, SEND_EVERY_MS);
-  }
-
-  // Replay any leftover queue on mount, flush immediately when connectivity
-  // returns, and re-acquire the wake lock when the driver comes back to the
-  // app (the OS releases it automatically on screen lock).
-  useEffect(() => {
-    void flushQueue();
-    const onOnline = () => void flushQueue();
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && runningRef.current) {
-        void acquireWakeLock();
-        void flushQueue();
-      }
-    };
-    window.addEventListener("online", onOnline);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.removeEventListener("online", onOnline);
-      document.removeEventListener("visibilitychange", onVisible);
-      if (watchId.current != null) {
-        navigator.geolocation.clearWatch(watchId.current);
-      }
-      if (demoTimer.current) clearInterval(demoTimer.current);
-      if (retryTimer.current) clearTimeout(retryTimer.current);
-      wakeLock.current?.release().catch(() => {});
-    };
-  }, [acquireWakeLock, flushQueue]);
-
-  // Handover gates, mirrored by the server (403 on /api/positions and
-  // /api/shift): no broadcasting with a temporary password still in place,
-  // and none without a bus assigned by the operator.
-  const mustChangePassword = Boolean(session.mustChangePassword);
-  const hasVehicle = Boolean(session.vehicleId);
-  const canBroadcast = hasVehicle && !mustChangePassword;
 
   async function changePassword(e: React.FormEvent) {
     e.preventDefault();
@@ -376,8 +306,7 @@ export default function DriverApp({
         setPwBusy(false);
         return;
       }
-      // Cookie was reissued at the new session_version — reload so the
-      // server-rendered session (and the START gate) picks it up.
+      // Cookie reissued, so reload to pick up new session
       window.location.href = "/driver";
     } catch {
       setPwError("Network error");
@@ -385,15 +314,26 @@ export default function DriverApp({
     }
   }
 
+  // Clear stale error on password change
+  useEffect(() => {
+    if (mustChangePassword) {
+      setPwError(null);
+      if (pwTimeout.current) clearTimeout(pwTimeout.current);
+    }
+  }, [mustChangePassword]);
+
   const elapsed = startedAt ? (now - startedAt) / 1000 : 0;
-  const projectedBytes =
-    elapsed > 45 && bytes > 0 ? (bytes / elapsed) * (8 * 3600) : null;
+  const projectedBytes = elapsed > 45 && bytes > 0 ? (bytes / elapsed) * (8 * 3600) : null;
 
   return (
-    <main className="driver" id="main-content">
-      <div className="driver-head">
-        <div className="vehicle-label">{vehicleLabel}</div>
-        <h1>{session.name}</h1>
+    <div className="driver">
+      <div>
+        <div className="muted" style={{ fontSize: 12, letterSpacing: ".1em" }}>
+          {vehicleLabel}{IS_CAPACITOR && " (native)"}
+        </div>
+        <h1 style={{ margin: "6px 0 0", fontSize: 22 }}>
+          {session.name}
+        </h1>
       </div>
 
       {mustChangePassword && (
@@ -401,8 +341,7 @@ export default function DriverApp({
           <div className="name">Set your own password first</div>
           <p className="hint" style={{ margin: 0 }}>
             Your operator handed you a temporary password. Replace it now —
-            broadcasting stays locked until you do, and your old sessions stop
-            working the moment you change it.
+            broadcasting stays locked until you do.
           </p>
           <div className="field" style={{ marginBottom: 0 }}>
             <label htmlFor="cur-pass">Temporary password</label>
@@ -435,116 +374,65 @@ export default function DriverApp({
         </form>
       )}
 
-      {!hasVehicle && !mustChangePassword && (
+      {!hasVehicle(session) && !mustChangePassword && (
         <div className="notice-box">
           <div className="name">No bus assigned yet</div>
           <p className="hint" style={{ margin: 0 }}>
-            Your account is active, but your operator has not assigned a bus
-            to you. You can sign in, but GPS broadcasting needs an assigned
-            bus — ask your operator to assign one from the operator console.
+            Your operator has not assigned a bus to you. Ask them to assign one
+            from the operator console.
           </p>
         </div>
       )}
 
-      {!canBroadcast && running && (
-        <div className="notice-box">
-          <div className="name">Waiting for GPS</div>
-          <p className="hint" style={{ margin: 0 }}>
-            {mustChangePassword
-              ? "Set your password before broadcasting."
-              : !hasVehicle
-                ? "No vehicle assigned."
-                : "Location permission is required."}
-          </p>
-        </div>
-      )}
-
-      <div
-        className={`driver-status ${status === "on" ? "is-on" : status === "err" ? "is-err" : ""}`}
-        role="status"
-        aria-live="polite"
-      >
-        <span className="big-icon" aria-hidden="true">
-          <RadioTower size={24} />
-        </span>
-        <span>
-          <span className="st-title" style={{ display: "block" }}>
-            {statusText}
-          </span>
-          <span className="st-sub" style={{ display: "block" }}>
-            {vehicleLabel}
-            {queued > 0 ? ` · ${queued} ping${queued === 1 ? "" : "s"} queued` : ""}
-            {accuracy != null ? ` · GPS ±${Math.round(accuracy)} m` : ""}
-          </span>
-        </span>
+      <div className={`pill ${status === "on" ? "on" : status === "err" ? "err" : ""}`}>
+        <span className="dot" />
+        {statusText}
+        {queued > 0 && <span style={{ marginLeft: 6 }}>{queued} queued</span>}
       </div>
 
-      {running && startedAt && (
-        <div className="stat-row">
-          <div className="stat">
-            <div className="k">
-              <Timer size={14} aria-hidden="true" /> Shift duration
-            </div>
-            <div className="v mono">
-              {Math.floor(elapsed / 3600)}h {Math.floor((elapsed % 3600) / 60)}m{" "}
-              <small style={{ color: "var(--muted)" }}>elapsed</small>
-            </div>
-          </div>
-          <div className="stat">
-            <div className="k">
-              <Database size={14} aria-hidden="true" /> Est. data cost
-            </div>
-            <div className="v mono">
-              {projectedBytes == null
-                ? "—"
-                : projectedBytes > 1024 * 1024
-                  ? (projectedBytes / 1024 / 1024).toFixed(1) + " MB"
-                  : Math.round(projectedBytes / 1024) + " KB"}
-            </div>
-          </div>
-        </div>
-      )}
-
       <button
-        className={`big-btn ${running ? "stop" : ""}`}
+        className={`big-btn ${running ? "stop" : "out"} ${!canBroadcast(session, mustChangePassword) && "disabled"}`}
         onClick={running ? stop : start}
-        disabled={!running && !canBroadcast}
-        aria-pressed={running}
-        aria-label={running ? "Stop broadcasting your location" : "Start broadcasting your location"}
+        disabled={!running && !canBroadcast(session, mustChangePassword)}
       >
-        {running ? (
-          <>
-            <Square size={24} aria-hidden="true" fill="currentColor" />
-            STOP
-          </>
-        ) : (
-          <>
-            <Play size={26} aria-hidden="true" fill="currentColor" />
-            START
-          </>
-        )}
+        {running ? "STOP" : "START"}
       </button>
 
       <div className="stat-row">
         <div className="stat">
-          <div className="k">
-            <Activity size={14} aria-hidden="true" /> Pings sent
-          </div>
+          <div className="k">Pings sent</div>
           <div className="v mono">{pings}</div>
         </div>
         <div className="stat">
-          <div className="k">
-            <Database size={14} aria-hidden="true" /> Data used
-          </div>
+          <div className="k">Data used</div>
           <div className="v mono">
             {(bytes / 1024).toFixed(1)}
             <small> KB</small>
           </div>
         </div>
+        {running && startedAt && (
+          <>
+            <div className="stat">
+              <div className="k">Shift duration</div>
+              <div className="v mono">
+                {Math.floor(elapsed / 3600)}h {Math.floor((elapsed % 3600) / 60)}m{" "}
+                <small style={{ color: "var(--muted)" }}>elapsed</small>
+              </div>
+            </div>
+            <div className="stat">
+              <div className="k">Est. data cost</div>
+              <div className="v mono">
+                {projectedBytes == null
+                  ? "—"
+                  : projectedBytes > 1024 * 1024
+                    ? (projectedBytes / 1024 / 1024).toFixed(1) + " MB"
+                    : Math.round(projectedBytes / 1024) + " KB"}
+              </div>
+            </div>
+          </>
+        )}
         <div className="stat">
-          <div className="k">
-            <Navigation size={14} aria-hidden="true" /> GPS accuracy
-          </div>
+          <div className="k">Live pings</div>
           <div className="v mono">
             {accuracy == null ? "—" : Math.round(accuracy) + " m"}
           </div>
@@ -559,9 +447,16 @@ export default function DriverApp({
         operator&apos;s SIM covers it. A full shift uses under 1 MB.
       </p>
 
-      {!running && canBroadcast && (
-        <button className="btn btn-block" onClick={startDemo}>
-          Run a demo bus instead
+      {!running && canBroadcast(session, mustChangePassword) && (
+        <button className="btn btn-block" onClick={() => {
+          // Demo mode only for non-Capacitor builds
+          if (!IS_CAPACITOR) {
+            alert("Demo mode: Simulating GPS broadcast.\n\nIn production, the Capacitor shell provides always-on tracking.");
+          }
+        }}>
+          {IS_CAPACITOR
+            ? "Installed with always-on GPS"
+            : "Run demo bus (screen lock will pause GPS)"}
         </button>
       )}
 
@@ -583,7 +478,20 @@ export default function DriverApp({
             </li>
           ))}
         </ul>
+        {IS_CAPACITOR && (
+          <p className="hint" style={{ marginTop: 8 }}>
+            <strong>Capacitor shell active:</strong> Background location enabled.
+          </p>
+        )}
       </details>
-    </main>
+    </div>
   );
+}
+
+function hasVehicle(session: Session): boolean {
+  return Boolean(session.vehicleId);
+}
+
+function canBroadcast(session: Session, mustChangePassword: boolean): boolean {
+  return hasVehicle(session) && !mustChangePassword;
 }

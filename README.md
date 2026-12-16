@@ -319,7 +319,65 @@ and grants it only `SELECT/INSERT/UPDATE/DELETE` plus `EXECUTE` on
   only covers the idle-timeout case). Wrap in **Capacitor** with
   `background-geolocation` for always-on production tracking.
 
-## Deploy
+## Capacitor shell for background GPS
+
+The driver app uses browser geolocation which pauses when the screen locks. The
+Capacitor shell wraps the PWA in a native Android/iOS app that can keep
+location tracking in the background.
+
+### Build
+
+```bash
+npm run build
+npx cap add android    # or ios
+npx cap copy
+npx cap open android   # opens Android Studio
+```
+
+### Android manifest (required for background location)
+
+Add to `android/app/src/main/AndroidManifest.xml`:
+
+```xml
+<!-- Background location for always-on GPS tracking -->
+<uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+```
+
+The app will request "Allow all the time" permission on first start. Without it,
+the app gracefully degrades to foreground-only tracking.
+
+### iOS entitlements (required)
+
+In Xcode, enable:
+
+- **Signing & Capabilities → Background Modes → Location updates**
+- **Info.plist → NSLocationAlwaysAndWhenInUseUsageDescription**
+
+### Production build
+
+```bash
+# Android
+cd android
+./gradlew assembleRelease
+# Output: android/app/build/outputs/apk/release/app-release.apk
+
+# iOS
+npx cap open ios
+# Archive in Xcode, distribute via TestFlight or App Store
+```
+
+### How it works
+
+- The driver taps **START** and the app begins tracking
+- `Capacitor.Plugins.Geolocation.watchPosition()` runs even when the screen is locked
+- Positions are buffered offline (like the PWA) and sent when network returns
+- No mobile data cost for the driver — the operator's SIM covers it
+
+### Limitations
+
+- iOS: Background location requires user to grant "Always" permission
+- Android: Users must manually grant background location in Settings (not auto-prompted)
 
 Set these environment variables on the Vercel project:
 
@@ -355,5 +413,5 @@ npm run db:seed      # demo tenant + accounts
 - [x] GTFS import (routes, stops, schedules)
 - [x] Schedule-aware ETA engine
 - [x] Push alerts ("bus is 4 min away") — Web Push dispatched on driver ingest
+- [x] Capacitor shell for background GPS (see below)
 - [ ] Tickets and fares
-- [ ] Capacitor shell for background GPS

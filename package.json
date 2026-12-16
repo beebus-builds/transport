@@ -7,7 +7,6 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "icons": "node scripts/gen-icons.mjs",
     "db:push": "node scripts/db-push.mjs",
     "db:seed": "node scripts/seed.mjs",
     "smoke": "node scripts/smoke.mjs"
@@ -31,5 +30,18 @@
     "pg": "8.13.1",
     "sharp": "0.35.6",
     "typescript": "5.7.2"
-  }
+  },
+  "description": "A free, multi-tenant platform connecting commuters to the buses that carry them.",
+  "main": "index.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/beebus-builds/transport.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/beebus-builds/transport/issues"
+  },
+  "homepage": "https://github.com/beebus-builds/transport#readme"
 }

@@ -21,7 +21,9 @@ const STYLE: maplibregl.StyleSpecification = {
       type: "raster-dem",
       tiles: ["https://demotiles.maplibre.org/terrain-tiles/{z}/{x}/{y}.png"],
       tileSize: 256,
-      encoding: "rgba" as "terrarium", // JAXA uses RGBA, not terrarium
+      // demotiles terrain PNGs are terrarium-encoded. Anything else
+      // ("rgba") fails style validation and the whole basemap never loads.
+      encoding: "terrarium",
       attribution: "JAXA Earth Explorer",
     },
     // Fallback raster for labels when tiles are missing (never blocked).
@@ -95,7 +97,16 @@ export default function MapInner({ buses, me, followId }: Props) {
       container: ref.current,
       style: STYLE as unknown as maplibregl.StyleSpecification, // type mismatch is minor
       center: CENTER,
-      zoom: 13,
+      zoom: 15,
+      // Tilted from the start so the 3D buildings/terrain are actually
+      // visible; at pitch 0 the extrusion layer is invisible head-on.
+      pitch: 55,
+      bearing: -17.6,
+    });
+
+    // Tile/style failures used to fail silently into a blank canvas.
+    m.on("error", (e) => {
+      console.error("Map error:", e.error);
     });
 
     // Enable 3D terrain once the style has loaded. Calling setTerrain()
@@ -190,6 +201,7 @@ export default function MapInner({ buses, me, followId }: Props) {
       m.flyTo({
         center: [buses[0].lng, buses[0].lat],
         zoom: 15.5,
+        pitch: 55,
         duration: 900,
       });
     }
