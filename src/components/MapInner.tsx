@@ -16,15 +16,18 @@ const STYLE: maplibregl.StyleSpecification = {
       type: "vector",
       url: "https://tiles.openfreemap.org/planet",
     },
-    // Terrain for elevation — JAXA 1 arc-second ~30m resolution, free.
+    // Terrain for elevation. The MapLibre demotiles host only covers
+    // some regions (404s for Nepal); AWS's terrarium tiles are global.
+    // Encoding must be a real one ("terrarium") — anything else fails
+    // style validation and the whole basemap never loads.
     terrain: {
       type: "raster-dem",
-      tiles: ["https://demotiles.maplibre.org/terrain-tiles/{z}/{x}/{y}.png"],
+      tiles: [
+        "https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png",
+      ],
       tileSize: 256,
-      // demotiles terrain PNGs are terrarium-encoded. Anything else
-      // ("rgba") fails style validation and the whole basemap never loads.
       encoding: "terrarium",
-      attribution: "JAXA Earth Explorer",
+      attribution: "Terrain: AWS / OpenStreetMap data",
     },
     // Fallback raster for labels when tiles are missing (never blocked).
     fallback: {
@@ -51,6 +54,29 @@ const STYLE: maplibregl.StyleSpecification = {
       paint: { "fill-color": "#284c32" },
     },
     {
+      id: "roads",
+      type: "line",
+      source: "openmaptiles",
+      "source-layer": "transportation",
+      paint: {
+        "line-color": "#39485c",
+        "line-width": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          12,
+          0.6,
+          14,
+          1.2,
+          16,
+          3,
+          18,
+          6,
+        ],
+        "line-opacity": 0.9,
+      },
+    },
+    {
       id: "buildings-3d",
       type: "fill-extrusion",
       source: "openmaptiles",
@@ -64,15 +90,30 @@ const STYLE: maplibregl.StyleSpecification = {
         "fill-extrusion-opacity": 0.85,
       },
     },
-    // Fallback labels and water for low zoom
+    // Place + road labels. The planet tiles' label layers are called
+    // "place" / "transportation_name" (not "place_label" as in the
+    // OpenMapTiles demo schema) — a wrong name silently drops the layer.
     {
       id: "labels",
       type: "symbol",
       source: "openmaptiles",
-      "source-layer": "place_label",
-      minzoom: 2,
-      layout: { "text-field": ["get", "name"], "text-size": 14 },
+      "source-layer": "place",
+      minzoom: 6,
+      layout: { "text-field": ["get", "name"], "text-size": 13 },
       paint: { "text-color": "#e9eff6", "text-halo-color": "#080b10", "text-halo-width": 2 },
+    },
+    {
+      id: "road-labels",
+      type: "symbol",
+      source: "openmaptiles",
+      "source-layer": "transportation_name",
+      minzoom: 14,
+      layout: {
+        "text-field": ["get", "name"],
+        "text-size": 11,
+        "symbol-placement": "line",
+      },
+      paint: { "text-color": "#aebfd2", "text-halo-color": "#080b10", "text-halo-width": 1.5 },
     },
     // Buses are rendered from JS, not styles
   ],
