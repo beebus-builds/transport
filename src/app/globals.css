@@ -820,21 +820,39 @@ select.input {
   color: var(--muted) !important;
 }
 
+/* pseudo-3D vehicle marker: isometric bus sitting on the point */
 .bus-marker {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--bg);
+  width: 48px;
+  height: 44px;
   cursor: pointer;
+  pointer-events: auto;
 }
-.bus-marker.stale {
-  background: var(--warn);
+.bus-marker svg {
+  display: block;
+  overflow: visible;
+}
+.bus-marker .b-body {
+  fill: #25c15e;
+}
+.bus-marker .b-roof {
+  fill: #5fd68b;
+}
+.bus-marker .b-side {
+  fill: #15803d;
+}
+.bus-marker.stale .b-body {
+  fill: #f5a623;
+}
+.bus-marker.stale .b-roof {
+  fill: #fbbf24;
+}
+.bus-marker.stale .b-side {
+  fill: #b45309;
 }
 .bus-label {
   position: absolute;
-  left: 22px;
-  top: -4px;
+  left: 50px;
+  top: 4px;
   white-space: nowrap;
   font-size: 12px;
   font-weight: 700;
@@ -844,12 +862,43 @@ select.input {
   border-radius: 4px;
   border: 1px solid var(--border-strong);
 }
+/* pseudo-3D rider pin */
 .me-marker {
-  width: 16px;
-  height: 16px;
+  width: 40px;
+  height: 48px;
+  pointer-events: none;
+}
+.me-marker svg {
+  display: block;
+  overflow: visible;
+}
+.me-ping {
+  position: absolute;
+  left: 50%;
+  bottom: 1px;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
   border-radius: 50%;
-  background: var(--info);
-  border: 2px solid var(--bg);
+  border: 2px solid var(--info);
+  animation: me-ping 1.8s ease-out infinite;
+}
+@keyframes me-ping {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+  }
+  80%,
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .me-ping {
+    animation: none;
+    opacity: 0.6;
+  }
 }
 
 /* ---------- driver app ---------- */
@@ -1394,8 +1443,8 @@ select.input {
 }
 
 /* followed marker on the map */
-.bus-marker.following {
-  box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--text);
+.bus-marker.following svg {
+  filter: drop-shadow(0 0 7px rgba(255, 255, 255, 0.85));
 }
 .bus-marker.following .bus-label {
   background: var(--text);

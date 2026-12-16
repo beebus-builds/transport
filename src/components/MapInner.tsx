@@ -73,7 +73,32 @@ const STYLE: maplibregl.StyleSpecification = {
       paint: {
         "fill-extrusion-base": ["get", "render_min_height"],
         "fill-extrusion-height": ["get", "render_height"],
-        "fill-extrusion-color": "hsl(35,8%,85%)",
+        "fill-extrusion-color": [
+            "case",
+            [
+              "all",
+              ["has", "colour"],
+              ["==", ["slice", ["to-string", ["get", "colour"]], 0, 1], "#"],
+            ],
+            ["to-color", ["get", "colour"]],
+            [
+              "interpolate",
+              ["linear"],
+              ["coalesce", ["get", "render_height"], 0],
+              0,
+              "#e0d0a9",
+              6,
+              "#d7b285",
+              12,
+              "#caa077",
+              22,
+              "#b07d63",
+              35,
+              "#8a5f52",
+              55,
+              "#65484b",
+            ],
+          ],
         "fill-extrusion-opacity": 0.85,
       },
     },
@@ -112,6 +137,35 @@ const STYLE: maplibregl.StyleSpecification = {
 };
 
 type Props = { buses: LiveBus[]; me?: LatLng | null; followId?: string | null };
+
+// Pseudo-3D vehicle: front face + side face + roof, drawn isometric so
+// it reads as a vehicle sitting in the pitched map, not a flat dot.
+// Colours come from CSS (.b-body/.b-roof/.b-side) so stale/following
+// states recolour it without touching the markup.
+const BUS_SVG = `<svg viewBox="0 0 48 44" width="48" height="44" aria-hidden="true">
+  <ellipse cx="24" cy="40" rx="17" ry="3.5" fill="rgba(0,0,0,0.45)"/>
+  <polygon class="b-roof" points="9,15 17,8 39,8 31,15"/>
+  <polygon class="b-side" points="31,15 39,8 39,31 31,38"/>
+  <rect class="b-body" x="9" y="15" width="22" height="23" rx="3"/>
+  <rect x="12.5" y="18.5" width="15" height="7.5" rx="1.5" fill="#0b1620" opacity="0.88"/>
+  <polygon points="33.5,16.5 37,13.5 37,20 33.5,23" fill="#0b1620" opacity="0.85"/>
+  <rect x="12.5" y="28.5" width="15" height="2.4" rx="1.2" fill="#fbbf24"/>
+  <circle cx="15" cy="34" r="1.9" fill="#fff3b0"/>
+  <circle cx="25" cy="34" r="1.9" fill="#fff3b0"/>
+  <circle cx="15" cy="39" r="3.2" fill="#11161f"/>
+  <circle cx="15" cy="39" r="1.3" fill="#9fb2c5"/>
+  <circle cx="35" cy="34" r="3.2" fill="#11161f"/>
+  <circle cx="35" cy="34" r="1.3" fill="#9fb2c5"/>
+</svg>`;
+
+// Pseudo-3D rider pin: teardrop pin with a person glyph, ground
+// shadow, and a CSS ping ring at the point.
+const PERSON_SVG = `<span class="me-ping" aria-hidden="true"></span><svg viewBox="0 0 40 48" width="40" height="48" aria-hidden="true">
+  <ellipse cx="20" cy="44" rx="10" ry="3" fill="rgba(0,0,0,0.45)"/>
+  <path d="M20 2 C11.5 2 5.5 8.2 5.5 16.5 C5.5 27.5 20 40 20 40 C20 40 34.5 27.5 34.5 16.5 C34.5 8.2 28.5 2 20 2 Z" fill="#38bdf8" stroke="#082f45" stroke-width="1.4"/>
+  <circle cx="20" cy="15.5" r="5" fill="#ffffff"/>
+  <path d="M12.8 27.5 a7.4 7.4 0 0 1 14.4 0 z" fill="#ffffff"/>
+</svg>`;
 
 export default function MapInner({ buses, me, followId }: Props) {
   const ref = useRef<HTMLDivElement>(null);
@@ -165,7 +219,32 @@ export default function MapInner({ buses, me, followId }: Props) {
           paint: {
             "fill-extrusion-base": ["get", "render_min_height"],
             "fill-extrusion-height": ["get", "render_height"],
-            "fill-extrusion-color": "hsl(35,8%,85%)",
+            "fill-extrusion-color": [
+            "case",
+            [
+              "all",
+              ["has", "colour"],
+              ["==", ["slice", ["to-string", ["get", "colour"]], 0, 1], "#"],
+            ],
+            ["to-color", ["get", "colour"]],
+            [
+              "interpolate",
+              ["linear"],
+              ["coalesce", ["get", "render_height"], 0],
+              0,
+              "#e0d0a9",
+              6,
+              "#d7b285",
+              12,
+              "#caa077",
+              22,
+              "#b07d63",
+              35,
+              "#8a5f52",
+              55,
+              "#65484b",
+            ],
+          ],
             "fill-extrusion-opacity": 0.85,
           },
         });
@@ -199,11 +278,12 @@ export default function MapInner({ buses, me, followId }: Props) {
       if (!entry) {
         const el = document.createElement("div");
         el.className = cls;
+        el.innerHTML = BUS_SVG;
         const label = document.createElement("span");
         label.className = "bus-label";
         label.textContent = b.label;
         el.appendChild(label);
-        const mk = new maplibregl.Marker({ element: el })
+        const mk = new maplibregl.Marker({ element: el, anchor: "bottom" })
           .setLngLat([b.lng, b.lat])
           .addTo(m);
         entry = { marker: mk, el };
@@ -253,7 +333,8 @@ export default function MapInner({ buses, me, followId }: Props) {
     if (!meMarker.current) {
       const el = document.createElement("div");
       el.className = "me-marker";
-      meMarker.current = new maplibregl.Marker({ element: el })
+      el.innerHTML = PERSON_SVG;
+      meMarker.current = new maplibregl.Marker({ element: el, anchor: "bottom" })
         .setLngLat([me.lng, me.lat])
         .addTo(m);
       m.flyTo({ center: [me.lng, me.lat], zoom: 16, duration: 800 });
