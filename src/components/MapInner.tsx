@@ -16,19 +16,6 @@ const STYLE: maplibregl.StyleSpecification = {
       type: "vector",
       url: "https://tiles.openfreemap.org/planet",
     },
-    // Terrain for elevation. The MapLibre demotiles host only covers
-    // some regions (404s for Nepal); AWS's terrarium tiles are global.
-    // Encoding must be a real one ("terrarium") — anything else fails
-    // style validation and the whole basemap never loads.
-    terrain: {
-      type: "raster-dem",
-      tiles: [
-        "https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png",
-      ],
-      tileSize: 256,
-      encoding: "terrarium",
-      attribution: "Terrain: AWS / OpenStreetMap data",
-    },
     // Fallback raster for labels when tiles are missing (never blocked).
     fallback: {
       type: "raster",
@@ -99,7 +86,11 @@ const STYLE: maplibregl.StyleSpecification = {
       source: "openmaptiles",
       "source-layer": "place",
       minzoom: 6,
-      layout: { "text-field": ["get", "name"], "text-size": 13 },
+      layout: {
+        "text-field": ["get", "name"],
+        "text-size": 13,
+        "text-font": ["Noto Sans Regular"],
+      },
       paint: { "text-color": "#e9eff6", "text-halo-color": "#080b10", "text-halo-width": 2 },
     },
     {
@@ -112,6 +103,7 @@ const STYLE: maplibregl.StyleSpecification = {
         "text-field": ["get", "name"],
         "text-size": 11,
         "symbol-placement": "line",
+        "text-font": ["Noto Sans Regular"],
       },
       paint: { "text-color": "#aebfd2", "text-halo-color": "#080b10", "text-halo-width": 1.5 },
     },
@@ -150,18 +142,10 @@ export default function MapInner({ buses, me, followId }: Props) {
       console.error("Map error:", e.error);
     });
 
-    // Enable 3D terrain once the style has loaded. Calling setTerrain()
-    // synchronously here throws "Style is not done loading" whenever the
-    // tiles/fonts are slower than this effect — which takes the whole page
-    // down with it — so defer to the load event and never let it break
-    // the map.
-    m.on("load", () => {
-      try {
-        m.setTerrain({ source: "terrain", exaggeration: 1.2 });
-      } catch {
-        /* terrain is decoration; a flat 3D-building map still works */
-      }
-    });
+    // No DEM terrain: the sketchy DEM hosts (404s outside their home
+    // regions, tab crashes drawing the mesh on software GL) cost more
+    // than they add in a flat valley. The 3D comes from extruded
+    // buildings at pitch 55, which renders everywhere.
 
     m.addControl(
       new maplibregl.NavigationControl({ showCompass: false }),
