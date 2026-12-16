@@ -3,7 +3,6 @@ import TopBar from "@/components/TopBar";
 import { resolveSession } from "@/lib/session";
 import { withTenant } from "@/lib/db";
 import DriverApp from "./DriverApp";
-import DriverAppCapacitor from "./DriverAppCapacitor";
 
 export const dynamic = "force-dynamic";
 
