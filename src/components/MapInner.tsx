@@ -8,6 +8,64 @@ import type { LatLng, LiveBus } from "@/lib/geo";
 // Kathmandu — the seeded operator's home.
 const CENTER: [number, number] = [85.324, 27.7172];
 
+// Building palette: eight hue families (render, terracotta, ochre,
+// sage, slate, dusty rose, teal concrete, warm grey) x three tones.
+// Family is hashed from the OSM way id — heights repeat all over the
+// valley, so height alone painted whole neighbourhoods one colour.
+// Tone still follows height so tall blocks stay visually heavier.
+const BUILDING_PALETTE: Array<[string, string, string]> = [
+  ["#e3d3ae", "#eee0c2", "#c9b489"],
+  ["#d98e63", "#e6a67f", "#b06f4c"],
+  ["#dfae4e", "#ecc470", "#b8892f"],
+  ["#8fae72", "#a6c386", "#6f8c57"],
+  ["#7f97ad", "#9aafc2", "#5f7a90"],
+  ["#c98d8d", "#dba6a6", "#a86f6f"],
+  ["#7fb3ad", "#98c8c2", "#5f918c"],
+  ["#b09a86", "#c3ae9a", "#8d7866"],
+];
+
+// Family comes from a golden-ratio hash of the OSM way id. Heights
+// can't do it: almost every block in the valley is 3-4 storeys, so
+// height buckets painted whole neighbourhoods one colour. Ids are
+// consecutive within an import, so multiply the last three digits by
+// phi before the modulo to scramble neighbours apart.
+const BUILDING_FAMILY = [
+  "match",
+  [
+    "%",
+    [
+      "floor",
+      [
+        "*",
+        ["%", ["coalesce", ["id"], 0], 1000],
+        0.618034,
+      ],
+    ],
+    BUILDING_PALETTE.length,
+  ],
+  ...BUILDING_PALETTE.flatMap((tones, i) => [
+    i,
+    [
+      "step",
+      ["coalesce", ["get", "render_height"], 0],
+      tones[0],
+      12,
+      tones[1],
+      24,
+      tones[2],
+    ],
+  ]),
+  [
+    "step",
+    ["coalesce", ["get", "render_height"], 0],
+    BUILDING_PALETTE[0][0],
+    12,
+    BUILDING_PALETTE[0][1],
+    24,
+    BUILDING_PALETTE[0][2],
+  ],
+] as unknown as maplibregl.ExpressionSpecification;
+
 const STYLE: maplibregl.StyleSpecification = {
   version: 8,
   sources: {
@@ -73,6 +131,8 @@ const STYLE: maplibregl.StyleSpecification = {
       paint: {
         "fill-extrusion-base": ["get", "render_min_height"],
         "fill-extrusion-height": ["get", "render_height"],
+        // Real mapped facade colours win; everything else takes a
+        // hashed family so the skyline varies block by block.
         "fill-extrusion-color": [
             "case",
             [
@@ -81,25 +141,9 @@ const STYLE: maplibregl.StyleSpecification = {
               ["==", ["slice", ["to-string", ["get", "colour"]], 0, 1], "#"],
             ],
             ["to-color", ["get", "colour"]],
-            [
-              "interpolate",
-              ["linear"],
-              ["coalesce", ["get", "render_height"], 0],
-              0,
-              "#e0d0a9",
-              6,
-              "#d7b285",
-              12,
-              "#caa077",
-              22,
-              "#b07d63",
-              35,
-              "#8a5f52",
-              55,
-              "#65484b",
-            ],
+            BUILDING_FAMILY,
           ],
-        "fill-extrusion-opacity": 0.85,
+        "fill-extrusion-opacity": 0.92,
       },
     },
     // Place + road labels. The planet tiles' label layers are called
@@ -205,51 +249,6 @@ export default function MapInner({ buses, me, followId }: Props) {
       new maplibregl.NavigationControl({ showCompass: false }),
       "bottom-right"
     );
-
-    // Add 3D extrusion layer for buildings
-    m.on("styledata", () => {
-      if (!m.getLayer("buildings-3d")) {
-        m.addLayer({
-          id: "buildings-3d",
-          type: "fill-extrusion",
-          source: "openmaptiles",
-          "source-layer": "building",
-          minzoom: 14,
-          filter: ["!", ["has", "hide_3d"]],
-          paint: {
-            "fill-extrusion-base": ["get", "render_min_height"],
-            "fill-extrusion-height": ["get", "render_height"],
-            "fill-extrusion-color": [
-            "case",
-            [
-              "all",
-              ["has", "colour"],
-              ["==", ["slice", ["to-string", ["get", "colour"]], 0, 1], "#"],
-            ],
-            ["to-color", ["get", "colour"]],
-            [
-              "interpolate",
-              ["linear"],
-              ["coalesce", ["get", "render_height"], 0],
-              0,
-              "#e0d0a9",
-              6,
-              "#d7b285",
-              12,
-              "#caa077",
-              22,
-              "#b07d63",
-              35,
-              "#8a5f52",
-              55,
-              "#65484b",
-            ],
-          ],
-            "fill-extrusion-opacity": 0.85,
-          },
-        });
-      }
-    });
 
     map.current = m;
     return () => {
