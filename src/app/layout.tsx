@@ -1,6 +1,24 @@
 import type { Metadata, Viewport } from "next";
+import { Overpass, B612_Mono } from "next/font/google";
 import PwaManager from "@/components/PwaManager";
 import "./globals.css";
+
+// Overpass is the open digitisation of Highway Gothic — the typeface
+// road and transit signs are set in. B612 Mono was drawn for cockpit
+// and departure displays, so numbers line up like a split-flap board.
+const sans = Overpass({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
+  variable: "--font-sans",
+  display: "swap",
+});
+
+const mono = B612_Mono({
+  subsets: ["latin"],
+  weight: ["400", "700"],
+  variable: "--font-mono",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: "Transport — every bus, live",
@@ -39,7 +57,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body>
         {children}
         <PwaManager />

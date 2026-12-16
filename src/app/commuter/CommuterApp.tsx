@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Bell, RefreshCw, Search } from "lucide-react";
 import LiveMap from "@/components/Map";
 import { distanceMeters, etaMinutes, type LatLng, type LiveBus } from "@/lib/geo";
 
@@ -30,6 +31,9 @@ export default function CommuterApp() {
   const [notifySupported, setNotifySupported] = useState(false);
   const [notify, setNotify] = useState<NotifyState>("off");
   const [notifyError, setNotifyError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<"all" | "live" | "stale">("all");
+  const [followId, setFollowId] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -188,37 +192,94 @@ export default function CommuterApp() {
   const extraAgeSeconds = lastOkAt ? Math.max(0, (now - lastOkAt) / 1000) : 0;
   const connectionStale = !online || extraAgeSeconds > 15;
 
+  // Departure-board ordering: soonest bus first when we know where the
+  // rider is, otherwise freshest first. Then the search/tab filters.
+  const rows = buses
+    .map((b) => {
+      const meters = me
+        ? distanceMeters(me, { lat: b.lat, lng: b.lng })
+        : null;
+      const eta = meters == null ? null : etaMinutes(meters);
+      const age = b.ageSeconds + extraAgeSeconds;
+      return { b, meters, eta, age, fresh: age < 15 };
+    })
+    .sort((x, y) => {
+      if (x.eta != null && y.eta != null) return x.eta - y.eta || x.age - y.age;
+      if (x.eta != null) return -1;
+      if (y.eta != null) return 1;
+      return x.age - y.age;
+    })
+    .filter((r) => (tab === "all" ? true : tab === "live" ? r.fresh : !r.fresh))
+    .filter((r) =>
+      query.trim()
+        ? r.b.label.toLowerCase().includes(query.trim().toLowerCase())
+        : true
+    );
+  const liveCount = buses.filter(
+    (b) => b.ageSeconds + extraAgeSeconds < 15
+  ).length;
+
   return (
     <main className="commuter" id="main-content">
       <div className="map-wrap">
-        <LiveMap buses={buses} me={me} />
+        <LiveMap buses={buses} me={me} followId={followId} />
       </div>
       <div className="sheet">
         <div className="sheet-head">
-          <h1 aria-live="polite">
-            {buses.length === 0
-              ? "Waiting for buses"
-              : buses.length === 1
-                ? "1 bus on the map"
-                : `${buses.length} buses on the map`}
-          </h1>
-          {buses.length > 0 && (
-            <span className="live-badge">
-              <span className="dot" aria-hidden="true" />
-              Live
-            </span>
-          )}
+          <div>
+            <h1>{me ? "Buses near you" : "Live buses"}</h1>
+            <p className="hint" aria-live="polite" style={{ margin: "3px 0 0" }}>
+              {buses.length === 0
+                ? "Waiting for the first bus to report"
+                : `${buses.length} bus${buses.length === 1 ? "" : "es"} reporting · updates every 5s`}
+            </p>
+          </div>
           <button
-            className="btn btn-sm"
+            className="icon-btn"
             onClick={handleRefresh}
             disabled={refreshing}
             title="Refresh bus positions"
             aria-label="Refresh bus positions"
             aria-busy={refreshing}
           >
-            {refreshing ? "↻" : "⟳"}
+            <RefreshCw size={18} className={refreshing ? "spinning" : undefined} />
           </button>
         </div>
+
+        {buses.length > 0 && (
+          <>
+            <div className="search-field" style={{ marginBottom: 10 }}>
+              <Search size={16} aria-hidden="true" />
+              <input
+                className="input"
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by bus label, e.g. BUS-01"
+                aria-label="Search buses by label"
+              />
+            </div>
+            <div className="segmented" role="group" aria-label="Filter buses" style={{ marginBottom: 14 }}>
+              {(
+                [
+                  ["all", "All", buses.length],
+                  ["live", "Live", liveCount],
+                  ["stale", "Stale", buses.length - liveCount],
+                ] as const
+              ).map(([value, label, count]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={tab === value}
+                  onClick={() => setTab(value)}
+                >
+                  {label}
+                  <span className="count">{count}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
 
         {connectionStale && (
           <p className="hint" style={{ color: "var(--warn)", margin: "0 0 10px" }}>
@@ -235,11 +296,12 @@ export default function CommuterApp() {
               disabled={notify === "busy"}
               aria-pressed={notify === "on"}
             >
+              <Bell size={16} aria-hidden="true" />
               {notify === "busy"
-                ? "…"
+                ? "Turning alerts on…"
                 : notify === "on"
-                  ? "🔔 Alerts on — tap to turn off"
-                  : "🔔 Notify me when a bus is close"}
+                  ? "Alerts on — tap to turn off"
+                  : "Notify me when a bus is close"}
             </button>
             {notify === "on" && (
               <span className="hint" style={{ marginLeft: 8 }}>
@@ -266,58 +328,78 @@ export default function CommuterApp() {
           </p>
         )}
 
-        {buses.length > 0 && (
-          <div className="list" style={{ marginBottom: 8 }}>
-            {buses.map((b) => {
-              const meters = me
-                ? distanceMeters(me, { lat: b.lat, lng: b.lng })
-                : null;
-              const eta = meters == null ? null : etaMinutes(meters);
-              // Age keeps counting while disconnected; ageSeconds alone
-              // would freeze at whatever the last good poll said.
-              const age = b.ageSeconds + extraAgeSeconds;
-              const fresh = age < 15;
+        {buses.length > 0 && rows.length === 0 && (
+          <p className="empty">
+            No buses match{query ? ` “${query}”` : ""} in this filter.
+          </p>
+        )}
 
+        {rows.length > 0 && (
+          <div>
+            <div className="board-cols" aria-hidden="true">
+              <span>Bus</span>
+              <span />
+              <span>Status</span>
+              <span className="r">ETA</span>
+            </div>
+            {rows.map(({ b, meters, eta, age, fresh }) => {
+              const following = followId === b.vehicleId;
               return (
-                <div
-                  className={"bus-card" + (fresh ? "" : " stale")}
+                <button
+                  type="button"
                   key={b.vehicleId}
+                  className={"dep-row" + (fresh ? "" : " stale-row")}
+                  aria-pressed={following}
+                  aria-label={`${b.label}, ${
+                    fresh ? "live" : "stale"
+                  }${eta != null ? `, about ${eta} minutes away` : ""}. ${
+                    following ? "Stop following" : "Follow on map"
+                  }`}
+                  onClick={() =>
+                    setFollowId(following ? null : b.vehicleId)
+                  }
                 >
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="id">
+                  <span
+                    className={"line-badge" + (fresh ? "" : " stale")}
+                  >
+                    {b.label}
+                  </span>
+                  <span>
+                    <span className="label" style={{ display: "block" }}>
                       {b.label}
-                      {!fresh && (
-                        <span style={{ color: "var(--warn)", marginLeft: 6 }}>
-                (stale)
-              </span>
+                      {following && (
+                        <span className="hint" style={{ marginLeft: 8 }}>
+                          following
+                        </span>
                       )}
-                    </div>
-                    <div className="meta">
-                      {age < 10
-                        ? "live now"
-                        : Math.round(age) + "s ago"}
+                    </span>
+                    <span className="sub" style={{ display: "block" }}>
+                      {age < 10 ? "live now" : `${Math.round(age)}s ago`}
                       {meters != null
                         ? " · " +
                           (meters < 1000
-                            ? Math.round(meters) + " m"
-                            : (meters / 1000).toFixed(1) + " km")
+                            ? `${Math.round(meters)} m away`
+                            : `${(meters / 1000).toFixed(1)} km away`)
                         : ""}
-                    </div>
-                  </div>
-                  <div className="eta" style={{ textAlign: "right" }}>
-                    <div className="v">
+                    </span>
+                  </span>
+                  <span className="state">
+                    {following ? "Following" : fresh ? "Live" : "Stale"}
+                  </span>
+                  <span>
+                    <span className="eta-v" style={{ display: "block" }}>
                       {eta == null ? "—" : eta}
-                      {!fresh && (
-                        <span style={{ color: "var(--warn)", marginLeft: 4 }}>
-                            (stale)
-                          </span>
-                      )}
-                    </div>
-                    <div className="u">min</div>
-                  </div>
-                </div>
+                    </span>
+                    <span className="eta-u" style={{ display: "block" }}>
+                      {eta == null ? "" : "min"}
+                    </span>
+                  </span>
+                </button>
               );
             })}
+            <p className="hint mt-4">
+              Tap a bus to follow it on the map.
+            </p>
           </div>
         )}
 

@@ -2,11 +2,13 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Eye, EyeOff, Lock, Mail } from "lucide-react";
 
 export default function LoginForm() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -38,30 +40,50 @@ export default function LoginForm() {
     <form onSubmit={onSubmit} noValidate>
       <div className="field">
         <label htmlFor="email">Email</label>
-        <input
-          id="email"
-          className="input"
-          type="email"
-          autoComplete="email"
-          inputMode="email"
-          aria-describedby={error ? "login-error" : undefined}
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          required
-        />
+        <div className="field-input">
+          <Mail size={16} aria-hidden="true" />
+          <input
+            id="email"
+            className="input"
+            type="email"
+            autoComplete="email"
+            inputMode="email"
+            aria-describedby={error ? "login-error" : undefined}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+        </div>
       </div>
       <div className="field">
         <label htmlFor="password">Password</label>
-        <input
-          id="password"
-          className="input"
-          type="password"
-          autoComplete="current-password"
-          aria-describedby={error ? "login-error" : undefined}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
+        <div className="field-input">
+          <Lock size={16} aria-hidden="true" />
+          <input
+            id="password"
+            className="input with-toggle"
+            type={showPassword ? "text" : "password"}
+            autoComplete="current-password"
+            aria-describedby={error ? "login-error" : undefined}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+          <button
+            type="button"
+            className="eye-toggle"
+            onClick={() => setShowPassword((s) => !s)}
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            aria-pressed={showPassword}
+            tabIndex={-1}
+          >
+            {showPassword ? (
+              <EyeOff size={17} aria-hidden="true" />
+            ) : (
+              <Eye size={17} aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </div>
       {error && (
         <p className="error" id="login-error" role="alert">

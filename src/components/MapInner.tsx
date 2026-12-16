@@ -76,9 +76,9 @@ const STYLE: maplibregl.StyleSpecification = {
   ],
 };
 
-type Props = { buses: LiveBus[]; me?: LatLng | null };
+type Props = { buses: LiveBus[]; me?: LatLng | null; followId?: string | null };
 
-export default function MapInner({ buses, me }: Props) {
+export default function MapInner({ buses, me, followId }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const markers = useRef<
@@ -154,11 +154,15 @@ export default function MapInner({ buses, me }: Props) {
     for (const b of buses) {
       seen.add(b.vehicleId);
       const stale = b.ageSeconds > 60;
+      const cls =
+        "bus-marker" +
+        (stale ? " stale" : "") +
+        (b.vehicleId === followId ? " following" : "");
       let entry = markers.current.get(b.vehicleId);
 
       if (!entry) {
         const el = document.createElement("div");
-        el.className = "bus-marker" + (stale ? " stale" : "");
+        el.className = cls;
         const label = document.createElement("span");
         label.className = "bus-label";
         label.textContent = b.label;
@@ -170,7 +174,7 @@ export default function MapInner({ buses, me }: Props) {
         markers.current.set(b.vehicleId, entry);
       } else {
         entry.marker.setLngLat([b.lng, b.lat]);
-        entry.el.className = "bus-marker" + (stale ? " stale" : "");
+        entry.el.className = cls;
       }
     }
 
@@ -189,7 +193,22 @@ export default function MapInner({ buses, me }: Props) {
         duration: 900,
       });
     }
-  }, [buses]);
+  }, [buses, followId]);
+
+  // "Follow" a bus from the departure list: move the camera once, when
+  // the selection changes — not on every poll, so panning still works.
+  const lastFollow = useRef<string | null>(null);
+  useEffect(() => {
+    if (!followId || followId === lastFollow.current) return;
+    const target = buses.find((b) => b.vehicleId === followId);
+    if (!target) return;
+    lastFollow.current = followId;
+    map.current?.flyTo({
+      center: [target.lng, target.lat],
+      zoom: 15.5,
+      duration: 900,
+    });
+  }, [followId, buses]);
 
   useEffect(() => {
     const m = map.current;

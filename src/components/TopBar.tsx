@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Bus, LayoutDashboard, Navigation } from "lucide-react";
 import type { Session } from "@/lib/auth";
 import LogoutButton from "./LogoutButton";
 
 const NAV = [
-  { href: "/commuter", label: "Commuter" },
-  { href: "/driver", label: "Driver" },
-  { href: "/operator", label: "Operator" },
+  { href: "/commuter", label: "Commuter", Icon: Bus },
+  { href: "/driver", label: "Driver", Icon: Navigation },
+  { href: "/operator", label: "Operator", Icon: LayoutDashboard },
 ];
 
 export default function TopBar({ session }: { session: Session | null }) {
@@ -21,16 +22,11 @@ export default function TopBar({ session }: { session: Session | null }) {
       </a>
       <div className="topbar-inner">
         <Link href="/" className="brand" aria-label="Transport — home">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 21s-7-5.5-7-11a7 7 0 1 1 14 0c0 5.5-7 11-7 11Z" />
-              <circle cx="12" cy="10" r="2.6" fill="currentColor" stroke="none" />
-            </svg>
-          </span>
+          <span className="dot" aria-hidden="true" />
           Transport
         </Link>
         <nav aria-label="Primary">
-          {NAV.map((item) => {
+          {NAV.map(({ Icon, ...item }) => {
             const active = pathname === item.href;
             return (
               <Link
@@ -39,6 +35,7 @@ export default function TopBar({ session }: { session: Session | null }) {
                 className={active ? "active" : undefined}
                 aria-current={active ? "page" : undefined}
               >
+                <Icon size={16} className="nav-icon" aria-hidden="true" />
                 {item.label}
               </Link>
             );

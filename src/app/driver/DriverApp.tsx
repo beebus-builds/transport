@@ -1,6 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  Database,
+  Navigation,
+  Play,
+  RadioTower,
+  Square,
+  Timer,
+} from "lucide-react";
 import type { Session } from "@/lib/auth";
 import { DRIVER_CAN, DRIVER_CANNOT } from "@/lib/permissions";
 
@@ -383,9 +392,7 @@ export default function DriverApp({
   return (
     <main className="driver" id="main-content">
       <div className="driver-head">
-        <div className="vehicle-label">
-          <span aria-hidden="true">●</span> {vehicleLabel}
-        </div>
+        <div className="vehicle-label">{vehicleLabel}</div>
         <h1>{session.name}</h1>
       </div>
 
@@ -453,26 +460,40 @@ export default function DriverApp({
       )}
 
       <div
-        className={`pill ${status === "on" ? "on" : status === "err" ? "err" : ""}`}
+        className={`driver-status ${status === "on" ? "is-on" : status === "err" ? "is-err" : ""}`}
         role="status"
         aria-live="polite"
       >
-        <span className="dot" aria-hidden="true" />
-        {statusText}
-        {queued > 0 ? ` · ${queued} queued` : ""}
+        <span className="big-icon" aria-hidden="true">
+          <RadioTower size={24} />
+        </span>
+        <span>
+          <span className="st-title" style={{ display: "block" }}>
+            {statusText}
+          </span>
+          <span className="st-sub" style={{ display: "block" }}>
+            {vehicleLabel}
+            {queued > 0 ? ` · ${queued} ping${queued === 1 ? "" : "s"} queued` : ""}
+            {accuracy != null ? ` · GPS ±${Math.round(accuracy)} m` : ""}
+          </span>
+        </span>
       </div>
 
       {running && startedAt && (
         <div className="stat-row">
           <div className="stat">
-            <div className="k">Shift duration</div>
+            <div className="k">
+              <Timer size={14} aria-hidden="true" /> Shift duration
+            </div>
             <div className="v mono">
               {Math.floor(elapsed / 3600)}h {Math.floor((elapsed % 3600) / 60)}m{" "}
               <small style={{ color: "var(--muted)" }}>elapsed</small>
             </div>
           </div>
           <div className="stat">
-            <div className="k">Est. data cost</div>
+            <div className="k">
+              <Database size={14} aria-hidden="true" /> Est. data cost
+            </div>
             <div className="v mono">
               {projectedBytes == null
                 ? "—"
@@ -491,23 +512,39 @@ export default function DriverApp({
         aria-pressed={running}
         aria-label={running ? "Stop broadcasting your location" : "Start broadcasting your location"}
       >
-        {running ? "■ STOP" : "▶ START"}
+        {running ? (
+          <>
+            <Square size={24} aria-hidden="true" fill="currentColor" />
+            STOP
+          </>
+        ) : (
+          <>
+            <Play size={26} aria-hidden="true" fill="currentColor" />
+            START
+          </>
+        )}
       </button>
 
       <div className="stat-row">
         <div className="stat">
-          <div className="k">Pings sent</div>
+          <div className="k">
+            <Activity size={14} aria-hidden="true" /> Pings sent
+          </div>
           <div className="v mono">{pings}</div>
         </div>
         <div className="stat">
-          <div className="k">Data used</div>
+          <div className="k">
+            <Database size={14} aria-hidden="true" /> Data used
+          </div>
           <div className="v mono">
             {(bytes / 1024).toFixed(1)}
             <small> KB</small>
           </div>
         </div>
         <div className="stat">
-          <div className="k">Live pings</div>
+          <div className="k">
+            <Navigation size={14} aria-hidden="true" /> GPS accuracy
+          </div>
           <div className="v mono">
             {accuracy == null ? "—" : Math.round(accuracy) + " m"}
           </div>

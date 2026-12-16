@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Activity, Bus, Database, Search, Users } from "lucide-react";
 import LiveMap from "@/components/Map";
 import type { LiveBus } from "@/lib/geo";
 import {
@@ -106,6 +107,7 @@ export default function OperatorDashboard({
 
   const [handover, setHandover] = useState<Handover | null>(null);
   const [copied, setCopied] = useState(false);
+  const [fleetQuery, setFleetQuery] = useState("");
   const [driverBusyId, setDriverBusyId] = useState<string | null>(null);
   const [driverActionError, setDriverActionError] = useState<string | null>(null);
 
@@ -271,36 +273,75 @@ export default function OperatorDashboard({
 
         <div className="stat-row">
           <div className="stat">
-            <div className="k">Buses live</div>
+            <div className="stat-top">
+              <div className="k">Buses live</div>
+              <Bus size={17} aria-hidden="true" />
+            </div>
             <div className="v mono">
               {stats.live}
               <small> / {stats.vehicles}</small>
             </div>
+            <div className="stat-sub">reporting in the last 15 min</div>
           </div>
           <div className="stat">
-            <div className="k">Drivers</div>
+            <div className="stat-top">
+              <div className="k">Drivers</div>
+              <Users size={17} aria-hidden="true" />
+            </div>
             <div className="v mono">{drivers.filter((d) => d.active).length}</div>
+            <div className="stat-sub">active accounts</div>
           </div>
           <div className="stat">
-            <div className="k">Pings today</div>
+            <div className="stat-top">
+              <div className="k">Pings today</div>
+              <Activity size={17} aria-hidden="true" />
+            </div>
             <div className="v mono">{stats.pingsToday}</div>
+            <div className="stat-sub">position reports, 24h</div>
           </div>
           <div className="stat">
-            <div className="k">Data today</div>
+            <div className="stat-top">
+              <div className="k">Data today</div>
+              <Database size={17} aria-hidden="true" />
+            </div>
             <div className="v mono">
               {stats.dataTodayKB}
               <small> KB</small>
             </div>
+            <div className="stat-sub">driver SIM usage, est.</div>
           </div>
         </div>
 
         <div className="panel">
           <h2 className="section-title">Fleet</h2>
+          {vehicles.length > 3 && (
+            <div className="search-field" style={{ marginBottom: 10 }}>
+              <Search size={16} aria-hidden="true" />
+              <input
+                className="input"
+                type="search"
+                value={fleetQuery}
+                onChange={(e) => setFleetQuery(e.target.value)}
+                placeholder="Filter buses or drivers…"
+                aria-label="Filter fleet list"
+              />
+            </div>
+          )}
           <div className="list">
             {vehicles.length === 0 && (
               <div className="empty">No buses yet — add one below.</div>
             )}
-            {vehicles.map((v) => {
+            {vehicles
+              .filter((v) => {
+                const q = fleetQuery.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  v.label.toLowerCase().includes(q) ||
+                  (v.driver_name ?? "").toLowerCase().includes(q) ||
+                  (v.plate ?? "").toLowerCase().includes(q)
+                );
+              })
+              .map((v) => {
               const st = statusOf(ageSeconds(v.received_ts));
               return (
                 <div className="list-item" key={v.id}>
@@ -318,6 +359,21 @@ export default function OperatorDashboard({
                 </div>
               );
             })}
+            {vehicles.length > 0 &&
+              !vehicles.some(
+                (v) =>
+                  v.label.toLowerCase().includes(fleetQuery.trim().toLowerCase()) ||
+                  (v.driver_name ?? "")
+                    .toLowerCase()
+                    .includes(fleetQuery.trim().toLowerCase()) ||
+                  (v.plate ?? "")
+                    .toLowerCase()
+                    .includes(fleetQuery.trim().toLowerCase())
+              ) && (
+                <div className="empty">
+                  No buses match “{fleetQuery.trim()}”.
+                </div>
+              )}
           </div>
         </div>
 
@@ -526,7 +582,15 @@ export default function OperatorDashboard({
                     gap: 8,
                   }}
                 >
-                  <div>
+                  <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                    <span className="avatar" aria-hidden="true">
+                      {d.full_name
+                        .split(/\s+/)
+                        .slice(0, 2)
+                        .map((w) => w[0]?.toUpperCase())
+                        .join("") || "?"}
+                    </span>
+                    <div>
                     <div className="name">{d.full_name}</div>
                     <div className="meta">
                       {d.email}
@@ -538,6 +602,7 @@ export default function OperatorDashboard({
                       {d.last_login_at
                         ? ` · last sign-in ${new Date(d.last_login_at).toLocaleDateString()}`
                         : " · never signed in"}
+                    </div>
                     </div>
                   </div>
                   <span className="row-actions">
