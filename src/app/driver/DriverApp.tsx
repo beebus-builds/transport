@@ -1,11 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Session } from "@/lib/auth";
 import { DRIVER_CAN, DRIVER_CANNOT } from "@/lib/permissions";
-
-// Check if we're running in a Capacitor-native shell.
-const IS_CAPACITOR = typeof window !== "undefined" && !!((window as any).Capacitor);
+import {
+  isNativeApp,
+  nativeHaptic,
+  nativePostPositions,
+  startBackgroundWatch,
+  stopBackgroundWatch,
+} from "@/lib/native";
 
 const SEND_EVERY_MS = 10_000;
 const MIN_MOVE_M = 8;
@@ -13,15 +17,18 @@ const KEEPALIVE_MS = 60_000;
 const OVERHEAD = 250;
 
 // Offline queue for positions that couldn't be sent
-const QUEUE_KEY = "transport-position-queue-v1";
+const QUEUE_KEY_PREFIX = "transport-position-queue-v1";
 const QUEUE_MAX = 300;
 const QUEUE_MAX_AGE_MS = 15 * 60_000;
+const FLUSH_RETRY_MS = 15_000;
 
 type QueuedPing = { body: string; ts: number };
 
-function loadQueue(): QueuedPing[] {
+type PostResult = { status: number; retryAfterMs: number | null };
+
+function loadQueue(key: string): QueuedPing[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (p): p is QueuedPing => !!p && typeof p.body === "string" && typeof p.ts === "number"
@@ -63,6 +70,10 @@ export default function DriverApp({
   const [newPassword, setNewPassword] = useState("");
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
+  // True inside the Android/iOS shell: drives the UI labels, while
+  // isNativeRef is the copy async callbacks (watchers, flush) can trust.
+  const [isNative, setIsNative] = useState(false);
+  const isNativeRef = useRef(false);
 
   const watchId = useRef<number | null>(null);
   const lastQueuedAt = useRef(0);
@@ -73,9 +84,15 @@ export default function DriverApp({
   const queueRef = useRef<QueuedPing[] | null>(null);
   const locationWatchId = useRef<string | null>(null);
   const pwTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushInFlight = useRef(false);
+  const flushRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAfterUntil = useRef(0);
+  const flushRef = useRef<() => Promise<void>>(async () => {});
+  const wakeLock = useRef<WakeLockSentinel | null>(null);
+  const queueKey = `${QUEUE_KEY_PREFIX}:${session.uid}`;
 
   if (queueRef.current === null) {
-    queueRef.current = loadQueue();
+    queueRef.current = loadQueue(queueKey);
   }
 
   useEffect(() => {
@@ -88,44 +105,151 @@ export default function DriverApp({
     setMustChangePassword(Boolean(session.mustChangePassword));
   }, [session]);
 
+  useEffect(() => {
+    const native = isNativeApp();
+    isNativeRef.current = native;
+    setIsNative(native);
+  }, []);
+
   const persistQueue = () => {
     const q = queueRef.current ?? [];
     try {
-      localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+      localStorage.setItem(queueKey, JSON.stringify(q));
     } catch {}
     setQueued(q.length);
   };
 
+  // Native shell: send via CapacitorHttp — Android throttles WebView fetch
+  // once the app is backgrounded, native HTTP is not throttled. The
+  // session cookie rides along either way.
+  const postPing = async (body: string): Promise<PostResult> => {
+    if (isNativeRef.current) return nativePostPositions(body);
+    const res = await fetch("/api/positions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: true,
+    });
+    const retryAfterS = Number(res.headers.get("Retry-After"));
+    return {
+      status: res.status,
+      retryAfterMs:
+        Number.isFinite(retryAfterS) && retryAfterS > 0
+          ? retryAfterS * 1000
+          : null,
+    };
+  };
+
+  const scheduleFlush = (ms: number) => {
+    if (flushRetryTimer.current) clearTimeout(flushRetryTimer.current);
+    flushRetryTimer.current = setTimeout(() => {
+      flushRetryTimer.current = null;
+      void flushRef.current();
+    }, Math.min(Math.max(ms, 2_000), 30_000));
+  };
+
+  // Drain the queue oldest-first. Offline/failed requests leave the queue
+  // intact; 429 backs off by Retry-After instead of spinning; permanently
+  // rejected pings are dropped so one bad body can't block the backlog.
   const flushQueue = async () => {
     const q = queueRef.current;
     if (!q || q.length === 0) return;
+    if (flushInFlight.current) return;
+    if (Date.now() < retryAfterUntil.current) return;
 
-    const head = q[0];
-    if (Date.now() - head.ts > QUEUE_MAX_AGE_MS) {
-      q.shift();
-      persistQueue();
-      return;
-    }
-
+    flushInFlight.current = true;
     try {
-      const res = await fetch("/api/positions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: head.body,
-        keepalive: true,
-      });
+      while (q.length > 0) {
+        const now = Date.now();
+        while (q.length > 0 && now - q[0].ts > QUEUE_MAX_AGE_MS) {
+          q.shift();
+          persistQueue();
+        }
+        if (q.length === 0) break;
 
-      if (res.status === 429) return;
-      if (!res.ok) return;
+        const head = q[0];
+        let result: PostResult;
+        try {
+          result = await postPing(head.body);
+        } catch {
+          // Network error / offline: keep the ping and wait for the next
+          // GPS fix, `online`, or the periodic retry.
+          break;
+        }
 
-      q.shift();
-      setPings((n) => n + 1);
-      setBytes((b) => b + head.body.length + OVERHEAD);
-      persistQueue();
-    } catch {
-      // Network error, retry later
+        // CapacitorHttp can resolve with status 0 on a network failure.
+        if (!Number.isFinite(result.status) || result.status <= 0) break;
+
+        if (result.status === 429) {
+          const wait = result.retryAfterMs ?? 5_000;
+          retryAfterUntil.current = Date.now() + wait;
+          scheduleFlush(wait);
+          break;
+        }
+
+        if (result.status === 408 || result.status >= 500) {
+          scheduleFlush(10_000);
+          break;
+        }
+
+        if (result.status >= 200 && result.status < 300) {
+          q.shift();
+          setPings((n) => n + 1);
+          setBytes((b) => b + head.body.length + OVERHEAD);
+          persistQueue();
+          continue;
+        }
+
+        if (result.status === 401) {
+          // Session revoked/expired: none of these will ever be accepted.
+          q.length = 0;
+          persistQueue();
+          break;
+        }
+
+        if (result.status === 403) {
+          // Operator hasn't assigned a bus / password change still pending.
+          // Keep the queue and try again later.
+          scheduleFlush(30_000);
+          break;
+        }
+
+        // Other 4xx (invalid payload): retrying can never succeed.
+        q.shift();
+        persistQueue();
+      }
+    } finally {
+      flushInFlight.current = false;
     }
   };
+
+  flushRef.current = flushQueue;
+
+  // Replay whatever is queued when connectivity returns, when the tab/app
+  // becomes visible, and on a slow timer for long dead zones where no new
+  // GPS callback arrives. Also picks up pings left by a closed/reloaded page.
+  useEffect(() => {
+    const retry = () => {
+      if (navigator.onLine === false) return;
+      void flushRef.current();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        if (runningRef.current) void acquireWakeLock();
+        retry();
+      }
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", onVisible);
+    const interval = setInterval(retry, FLUSH_RETRY_MS);
+    retry();
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", onVisible);
+      clearInterval(interval);
+      if (flushRetryTimer.current) clearTimeout(flushRetryTimer.current);
+    };
+  }, []);
 
   const send = (lat: number, lng: number, acc: number | null) => {
     const t = Date.now();
@@ -165,50 +289,34 @@ export default function DriverApp({
     setStatusText("Sharing · live");
   };
 
-  const startBackgroundLocation = () => {
-    if (!IS_CAPACITOR) {
+  // Native shell: background-geolocation watcher (foreground service on
+  // Android, location background mode on iOS) so pings keep flowing with
+  // the screen locked — the web path below pauses when the screen sleeps.
+  const startBackgroundLocation = async () => {
+    try {
+      const id = await startBackgroundWatch({
+        onPosition: (lat, lng, acc) => {
+          if (!runningRef.current) return;
+          send(lat, lng, acc);
+        },
+        onError: (message) => {
+          if (!runningRef.current) return;
+          setStatus("err");
+          setStatusText(message);
+        },
+      });
+      locationWatchId.current = id;
+      if (runningRef.current) {
+        setStatus("on");
+        setStatusText("Sharing · live (background GPS on)");
+      }
+    } catch (e) {
       setStatus("err");
-      setStatusText("Capacitor shell required for background GPS");
-      return;
+      setStatusText(
+        "Background GPS unavailable — " +
+          (e instanceof Error ? e.message : "unknown error")
+      );
     }
-
-    const Geolocation = (window as any).Capacitor.Plugins.Geolocation;
-
-    Geolocation.checkPermissions().then((status: any) => {
-      if (status.location === "denied") {
-        setStatus("err");
-        setStatusText("Location permission denied — open Settings");
-        return;
-      }
-      if (status.background === "granted") {
-        startCapacitorWatch(Geolocation);
-      } else {
-        setStatus("err");
-        setStatusText("Enable 'Allow all the time' location in Settings");
-      }
-    }).catch((e: any) => {
-      setStatus("err");
-      setStatusText("Location permission error: " + e?.message || "unknown");
-    });
-  };
-
-  const startCapacitorWatch = (Geolocation: any) => {
-    locationWatchId.current = Geolocation.watchPosition(
-      {
-        enableBackgroundLocation: true,
-        intervals: 10_000,
-        distanceFilter: 8,
-      },
-      (position: any) => {
-        if (!runningRef.current) return;
-        send(position.coords.latitude, position.coords.longitude, position.coords.accuracy);
-      },
-      (error: any) => {
-        console.error("Location error:", error);
-        setStatus("err");
-        setStatusText("GPS error — " + (error?.message || "unknown"));
-      }
-    );
   };
 
   const startBrowserLocation = () => {
@@ -245,24 +353,44 @@ export default function DriverApp({
     } catch {}
   }
 
+  async function acquireWakeLock() {
+    if (isNativeRef.current) return;
+    try {
+      if (document.visibilityState !== "visible") return;
+      wakeLock.current = await navigator.wakeLock?.request("screen");
+    } catch {
+      /* unsupported / denied — sharing still works */
+    }
+  }
+
+  function releaseWakeLock() {
+    wakeLock.current?.release().catch(() => {});
+    wakeLock.current = null;
+  }
+
   async function start() {
     runningRef.current = true;
     setRunning(true);
     setStartedAt(Date.now());
     setStatus("on");
     setStatusText("Starting GPS…");
-    await beginShift();
-    await flushQueue();
+    void nativeHaptic();
+    void acquireWakeLock();
+    // Don't let a slow/absent network delay GPS: start the watcher now and
+    // let the shift record / queued replay catch up in the background.
+    void beginShift();
+    void flushQueue();
 
-    if (IS_CAPACITOR) {
-      startBackgroundLocation();
+    if (isNativeRef.current) {
+      void startBackgroundLocation();
     } else {
       startBrowserLocation();
     }
   }
 
   async function stop() {
-    if (!IS_CAPACITOR && watchId.current != null) {
+    void nativeHaptic();
+    if (!isNativeRef.current && watchId.current != null) {
       navigator.geolocation.clearWatch(watchId.current);
       watchId.current = null;
     }
@@ -271,8 +399,10 @@ export default function DriverApp({
     setRunning(false);
     setStatus("idle");
     setStatusText("Stopped");
+    releaseWakeLock();
 
     // Best-effort final flush
+    await flushQueue();
     const id = tripId.current;
     tripId.current = null;
     if (id) {
@@ -283,9 +413,12 @@ export default function DriverApp({
       }).catch(() => {});
     }
 
-    if (IS_CAPACITOR && locationWatchId.current) {
-      const Geolocation = (window as any).Capacitor.Plugins.Geolocation;
-      await Geolocation?.clearWatch?.(locationWatchId.current);
+    if (isNativeRef.current && locationWatchId.current) {
+      try {
+        await stopBackgroundWatch(locationWatchId.current);
+      } catch {
+        /* watcher already gone — nothing to remove */
+      }
       locationWatchId.current = null;
     }
   }
@@ -329,7 +462,7 @@ export default function DriverApp({
     <div className="driver">
       <div>
         <div className="muted" style={{ fontSize: 12, letterSpacing: ".1em" }}>
-          {vehicleLabel}{IS_CAPACITOR && " (native)"}
+          {vehicleLabel}{isNative && " (native app)"}
         </div>
         <h1 style={{ margin: "6px 0 0", fontSize: 22 }}>
           {session.name}
@@ -440,22 +573,23 @@ export default function DriverApp({
       </div>
 
       <p className="hint">
-        Keep this screen open while driving — it stays awake while sharing,
-        and any pings lost to a dead spot are queued and sent automatically
-        when signal returns. Data used by the driver is{" "}
+        {isNative
+          ? "In the app, sharing keeps running with the screen locked. Any pings lost to a dead spot are queued and sent automatically when signal returns. "
+          : "Keep this screen open while driving — it stays awake while sharing, and any pings lost to a dead spot are queued and sent automatically when signal returns. "}
+        Data used by the driver is{" "}
         <strong style={{ color: "var(--text)" }}>zero cost</strong> — the
         operator&apos;s SIM covers it. A full shift uses under 1 MB.
       </p>
 
       {!running && canBroadcast(session, mustChangePassword) && (
         <button className="btn btn-block" onClick={() => {
-          // Demo mode only for non-Capacitor builds
-          if (!IS_CAPACITOR) {
+          // Demo mode only on the web build
+          if (!isNative) {
             alert("Demo mode: Simulating GPS broadcast.\n\nIn production, the Capacitor shell provides always-on tracking.");
           }
         }}>
-          {IS_CAPACITOR
-            ? "Installed with always-on GPS"
+          {isNative
+            ? "Native app — background GPS stays on with the screen locked"
             : "Run demo bus (screen lock will pause GPS)"}
         </button>
       )}
@@ -478,9 +612,11 @@ export default function DriverApp({
             </li>
           ))}
         </ul>
-        {IS_CAPACITOR && (
+        {isNative && (
           <p className="hint" style={{ marginTop: 8 }}>
-            <strong>Capacitor shell active:</strong> Background location enabled.
+            <strong>Native app:</strong> background location is on — your
+            position keeps broadcasting while the screen is locked, for as
+            long as your shift is running.
           </p>
         )}
       </details>
