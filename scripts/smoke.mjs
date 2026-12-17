@@ -70,16 +70,136 @@ const unauth = await fetch(BASE + "/api/positions", {
 });
 check("reject anonymous ingest", unauth.status === 401);
 
-// 6. public live feed
-const liveRes = await fetch(BASE + "/api/live");
+// 6. public live feed + schedule/history ETA engine
+const rider = { lat: 27.7062, lng: 85.3165 };
+const liveRes = await fetch(
+  `${BASE}/api/live?lat=${rider.lat}&lng=${rider.lng}`
+);
 const live = await liveRes.json();
 const bus = (live.buses || []).find((b) => b.label === "BUS-01");
 check("public live feed shows BUS-01", !!bus, bus ? `${bus.lat},${bus.lng}` : "");
+check(
+  "live feed returns ETA for nearby bus",
+  !!bus &&
+    typeof bus.etaMinutes === "number" &&
+    Number.isFinite(bus.etaMinutes) &&
+    typeof bus.etaSource === "string",
+  bus ? `${bus.etaMinutes} min via ${bus.etaSource}` : ""
+);
+
+if (bus) {
+  const etaRes = await fetch(
+    `${BASE}/api/eta?lat=${rider.lat}&lng=${rider.lng}&vehicleId=${bus.vehicleId}`
+  );
+  const eta = await etaRes.json();
+  check(
+    "ETA endpoint for one bus",
+    etaRes.ok &&
+      eta.bus &&
+      eta.bus.vehicleId === bus.vehicleId &&
+      typeof eta.bus.etaMinutes === "number",
+    eta.bus ? `${eta.bus.etaMinutes} min` : JSON.stringify(eta)
+  );
+}
+
+// offline recorder assets
+for (const path of ["/offline-driver.html", "/offline-driver.js"]) {
+  const res = await fetch(BASE + path);
+  check(`offline asset ${path}`, res.status === 200, String(res.status));
+}
 
 // 7. operator login + tenant view
 const op = await login("operator@transport.app", "transport123");
 check("operator login", op.status === 200 && op.data.role === "operator");
 const oCookie = { Cookie: op.cookie };
+
+// fares + tickets
+const faresRes = await fetch(BASE + "/api/fares");
+const faresData = await faresRes.json();
+const single = (faresData.fares || []).find((f) => f.code === "SINGLE");
+check(
+  "public fares include seeded SINGLE product",
+  faresRes.status === 200 && !!single && single.price > 0,
+  single ? `${single.price} ${single.currency}` : JSON.stringify(faresData)
+);
+
+if (single) {
+  const issueRes = await fetch(BASE + "/api/tickets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      productId: single.id,
+      holderName: "Smoke Test",
+      price: 1, // must be ignored — price comes from the active product
+    }),
+  });
+  const issueData = await issueRes.json();
+  const ticket = issueData.ticket;
+  check(
+    "issue ticket uses product price",
+    issueRes.status === 201 &&
+      !!ticket &&
+      ticket.price === single.price &&
+      ticket.status === "active",
+    ticket ? `${ticket.code} ${ticket.price}` : JSON.stringify(issueData)
+  );
+
+  if (ticket) {
+    const lookupRes = await fetch(
+      `${BASE}/api/tickets?code=${encodeURIComponent(ticket.code)}`
+    );
+    const lookup = await lookupRes.json();
+    check(
+      "public ticket lookup returns active ticket",
+      lookupRes.status === 200 && lookup.ticket?.status === "active"
+    );
+
+    const validateRes = await fetch(BASE + "/api/tickets/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...dCookie },
+      body: JSON.stringify({ code: ticket.code }),
+    });
+    const validated = await validateRes.json();
+    check(
+      "driver validates ticket",
+      validateRes.status === 200 &&
+        validated.ok === true &&
+        validated.ticket?.status === "used",
+      validated.ticket ? validated.ticket.status : JSON.stringify(validated)
+    );
+
+    const reuseRes = await fetch(BASE + "/api/tickets/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...dCookie },
+      body: JSON.stringify({ code: ticket.code }),
+    });
+    check("used ticket is rejected", reuseRes.status === 409);
+  }
+}
+
+const opFaresRes = await fetch(BASE + "/api/operator/fares", {
+  headers: oCookie,
+});
+const opFares = await opFaresRes.json();
+check(
+  "operator fare list",
+  opFaresRes.status === 200 &&
+    Array.isArray(opFares.fares) &&
+    opFares.fares.length >= 3
+);
+
+const opTicketsRes = await fetch(BASE + "/api/operator/tickets", {
+  headers: oCookie,
+});
+const opTickets = await opTicketsRes.json();
+check(
+  "operator tickets + stats",
+  opTicketsRes.status === 200 &&
+    Array.isArray(opTickets.tickets) &&
+    opTickets.stats &&
+    opTickets.stats.issued24h >= 1,
+  JSON.stringify(opTickets.stats)
+);
 
 const vehRes = await fetch(BASE + "/api/operator/vehicles", { headers: oCookie });
 const veh = await vehRes.json();

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Activity, Bus, Database, Search, Users } from "lucide-react";
 import LiveMap from "@/components/Map";
 import type { LiveBus } from "@/lib/geo";
+import FaresConsole from "./FaresConsole";
 import {
   buildHandoverMessage,
   DRIVER_CAN,
@@ -667,6 +668,8 @@ export default function OperatorDashboard({
             ))}
           </ol>
         </div>
+
+        <FaresConsole />
       </aside>
 
       <div className="map-wrap">

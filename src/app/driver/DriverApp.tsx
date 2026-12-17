@@ -4,9 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import type { Session } from "@/lib/auth";
 import { DRIVER_CAN, DRIVER_CANNOT } from "@/lib/permissions";
 import {
+  DRIVER_CONFIG_PREF,
+  DRIVER_QUEUE_PREF_PREFIX,
+  DRIVER_RECORDING_PREF,
   isNativeApp,
   nativeHaptic,
   nativePostPositions,
+  nativePrefGet,
+  nativePrefSet,
   startBackgroundWatch,
   stopBackgroundWatch,
 } from "@/lib/native";
@@ -22,17 +27,31 @@ const QUEUE_MAX = 300;
 const QUEUE_MAX_AGE_MS = 15 * 60_000;
 const FLUSH_RETRY_MS = 15_000;
 
+// Device-local hints read by the static offline recorder (if the page cannot
+// load at all) and written back when the recorder hands control to us.
+const DRIVER_CONFIG_KEY = "transport-driver-offline-config-v1";
+const DRIVER_RECORDING_KEY = "transport-driver-recording-v1";
+
 type QueuedPing = { body: string; ts: number };
 
 type PostResult = { status: number; retryAfterMs: number | null };
 
-function loadQueue(key: string): QueuedPing[] {
+function parseQueued(raw: string | null): QueuedPing[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const parsed: unknown = JSON.parse(raw ?? "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (p): p is QueuedPing => !!p && typeof p.body === "string" && typeof p.ts === "number"
+      (p): p is QueuedPing =>
+        !!p && typeof p.body === "string" && typeof p.ts === "number"
     );
+  } catch {
+    return [];
+  }
+}
+
+function loadQueue(key: string): QueuedPing[] {
+  try {
+    return parseQueued(localStorage.getItem(key));
   } catch {
     return [];
   }
@@ -65,11 +84,22 @@ export default function DriverApp({
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const [queued, setQueued] = useState(0);
-  const [mustChangePassword, setMustChangePassword] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(
+    Boolean(session.mustChangePassword)
+  );
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
+  const [ticketCode, setTicketCode] = useState("");
+  const [ticketBusy, setTicketBusy] = useState(false);
+  const [ticketError, setTicketError] = useState<string | null>(null);
+  const [ticketResult, setTicketResult] = useState<{
+    code: string;
+    productName: string;
+    price: number;
+    currency: string;
+  } | null>(null);
   // True inside the Android/iOS shell: drives the UI labels, while
   // isNativeRef is the copy async callbacks (watchers, flush) can trust.
   const [isNative, setIsNative] = useState(false);
@@ -89,6 +119,8 @@ export default function DriverApp({
   const retryAfterUntil = useRef(0);
   const flushRef = useRef<() => Promise<void>>(async () => {});
   const wakeLock = useRef<WakeLockSentinel | null>(null);
+  const startedAtRef = useRef<number | null>(null);
+  const hydratedRef = useRef(false);
   const queueKey = `${QUEUE_KEY_PREFIX}:${session.uid}`;
 
   if (queueRef.current === null) {
@@ -111,12 +143,138 @@ export default function DriverApp({
     setIsNative(native);
   }, []);
 
+  // Keep the static offline recorder supplied with the little it needs to
+  // know whose bus this is. Native Preferences mirror crosses the origin gap
+  // between production and the local Capacitor errorPath page.
+  useEffect(() => {
+    const config = {
+      uid: session.uid,
+      name: session.name,
+      vehicleId: session.vehicleId ?? null,
+      vehicleLabel,
+      origin: window.location.origin,
+      updatedAt: Date.now(),
+    };
+    const raw = JSON.stringify(config);
+    try {
+      localStorage.setItem(DRIVER_CONFIG_KEY, raw);
+    } catch {}
+    if (isNativeRef.current) {
+      void nativePrefSet(DRIVER_CONFIG_PREF, raw);
+    }
+  }, [session.uid, session.name, session.vehicleId, vehicleLabel]);
+
+  // One-time hydration: in the native app, pings recorded by the local
+  // offline fallback live in Preferences — merge them into the queue, then
+  // resume recording when the offline recorder (or a killed shift) left the
+  // running flag. Same-origin PWA recordings already share localStorage.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let recRaw: string | null = null;
+      if (isNativeRef.current) {
+        const [prefRec, prefQueue] = await Promise.all([
+          nativePrefGet(DRIVER_RECORDING_PREF),
+          nativePrefGet(DRIVER_QUEUE_PREF_PREFIX + session.uid),
+        ]);
+        if (cancelled) return;
+        recRaw = prefRec;
+        const remote = parseQueued(prefQueue);
+        if (remote.length > 0) {
+          const local = queueRef.current ?? [];
+          const seen = new Set(local.map((p) => `${p.ts}:${p.body}`));
+          const merged = [
+            ...local,
+            ...remote.filter((p) => !seen.has(`${p.ts}:${p.body}`)),
+          ].sort((a, b) => a.ts - b.ts);
+          queueRef.current = merged.slice(-QUEUE_MAX);
+          persistQueue();
+        }
+      } else {
+        try {
+          recRaw = localStorage.getItem(DRIVER_RECORDING_KEY);
+        } catch {}
+      }
+
+      let rec: {
+        uid?: string;
+        running?: boolean;
+        startedAt?: number;
+        source?: string;
+      } | null = null;
+      try {
+        rec = recRaw ? JSON.parse(recRaw) : null;
+      } catch {}
+
+      let urlResume = false;
+      try {
+        const url = new URL(window.location.href);
+        urlResume = url.searchParams.get("resume") === "1";
+        if (urlResume) {
+          url.searchParams.delete("resume");
+          window.history.replaceState(
+            null,
+            "",
+            url.pathname + url.search + url.hash
+          );
+        }
+      } catch {}
+
+      const resumeFromRecorder = Boolean(
+        rec &&
+          rec.running &&
+          rec.uid === session.uid &&
+          rec.startedAt &&
+          Date.now() - Number(rec.startedAt) < 16 * 3600_000
+      );
+      hydratedRef.current = true;
+      setQueued((queueRef.current ?? []).length);
+
+      if (
+        (resumeFromRecorder || urlResume) &&
+        canBroadcast(session, Boolean(session.mustChangePassword))
+      ) {
+        void start();
+      } else {
+        void flushRef.current();
+      }
+    })().catch(() => {
+      hydratedRef.current = true;
+      void flushRef.current();
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Mount-only: the active driver session is fixed for this page load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const persistQueue = () => {
     const q = queueRef.current ?? [];
+    const raw = JSON.stringify(q);
     try {
-      localStorage.setItem(queueKey, JSON.stringify(q));
+      localStorage.setItem(queueKey, raw);
     } catch {}
+    if (isNativeRef.current) {
+      void nativePrefSet(DRIVER_QUEUE_PREF_PREFIX + session.uid, raw);
+    }
     setQueued(q.length);
+  };
+
+  const writeRecording = (on: boolean, source: "app" | "offline" = "app") => {
+    const payload = JSON.stringify({
+      uid: session.uid,
+      running: on,
+      startedAt: on ? (startedAtRef.current ?? Date.now()) : null,
+      source,
+      updatedAt: Date.now(),
+    });
+    try {
+      localStorage.setItem(DRIVER_RECORDING_KEY, payload);
+    } catch {}
+    if (isNativeRef.current) {
+      void nativePrefSet(DRIVER_RECORDING_PREF, payload);
+    }
   };
 
   // Native shell: send via CapacitorHttp — Android throttles WebView fetch
@@ -154,6 +312,7 @@ export default function DriverApp({
   const flushQueue = async () => {
     const q = queueRef.current;
     if (!q || q.length === 0) return;
+    if (!hydratedRef.current) return;
     if (flushInFlight.current) return;
     if (Date.now() < retryAfterUntil.current) return;
 
@@ -369,11 +528,16 @@ export default function DriverApp({
   }
 
   async function start() {
+    if (runningRef.current) return;
+    const t = Date.now();
+    startedAtRef.current = t;
     runningRef.current = true;
     setRunning(true);
-    setStartedAt(Date.now());
+    setStartedAt(t);
     setStatus("on");
     setStatusText("Starting GPS…");
+    setNow(t);
+    writeRecording(true, "app");
     void nativeHaptic();
     void acquireWakeLock();
     // Don't let a slow/absent network delay GPS: start the watcher now and
@@ -399,6 +563,9 @@ export default function DriverApp({
     setRunning(false);
     setStatus("idle");
     setStatusText("Stopped");
+    startedAtRef.current = null;
+    setStartedAt(null);
+    writeRecording(false, "app");
     releaseWakeLock();
 
     // Best-effort final flush
@@ -420,6 +587,33 @@ export default function DriverApp({
         /* watcher already gone — nothing to remove */
       }
       locationWatchId.current = null;
+    }
+  }
+
+  async function validateTicket(e: React.FormEvent) {
+    e.preventDefault();
+    const code = ticketCode.trim().toUpperCase();
+    if (!code || ticketBusy) return;
+    setTicketBusy(true);
+    setTicketError(null);
+    setTicketResult(null);
+    try {
+      const res = await fetch("/api/tickets/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setTicketError(data.error ?? "Ticket rejected");
+        return;
+      }
+      setTicketResult(data.ticket);
+      setTicketCode("");
+    } catch {
+      setTicketError("Network error — try again");
+    } finally {
+      setTicketBusy(false);
     }
   }
 
@@ -571,6 +765,53 @@ export default function DriverApp({
           </div>
         </div>
       </div>
+
+      <form onSubmit={validateTicket} className="panel ticket-check">
+        <h2 className="section-title">Check a ticket</h2>
+        <p className="hint" style={{ margin: "0 0 8px" }}>
+          Enter the rider&apos;s ticket code. A valid ticket is marked used on
+          this bus.
+        </p>
+        <div className="row-actions">
+          <input
+            className="input mono"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              textTransform: "uppercase",
+              letterSpacing: ".08em",
+            }}
+            placeholder="Ticket code"
+            aria-label="Ticket code"
+            value={ticketCode}
+            onChange={(e) => setTicketCode(e.target.value)}
+            autoComplete="off"
+            autoCapitalize="characters"
+            maxLength={24}
+          />
+          <button
+            type="submit"
+            className="btn btn-sm btn-primary"
+            disabled={ticketBusy || !ticketCode.trim()}
+          >
+            {ticketBusy ? "Checking…" : "Validate"}
+          </button>
+        </div>
+        {ticketError && (
+          <p className="error" role="alert">
+            {ticketError}
+          </p>
+        )}
+        {ticketResult && (
+          <div className="ticket-ok" role="status">
+            <div className="name">Ticket accepted</div>
+            <div className="meta">
+              {ticketResult.productName} · {ticketResult.currency}{" "}
+              {ticketResult.price} · {ticketResult.code}
+            </div>
+          </div>
+        )}
+      </form>
 
       <p className="hint">
         {isNative

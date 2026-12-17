@@ -9,6 +9,50 @@
 
 import type { BackgroundGeolocationPlugin } from "@capacitor-community/background-geolocation";
 
+/**
+ * Native Preferences keys shared between the remote app and the local
+ * Capacitor offline fallback page (mobile-www/offline.html). The two load
+ * from different origins, so localStorage cannot bridge them — Preferences
+ * is the native, origin-independent bridge for the driver offline queue.
+ */
+export const DRIVER_CONFIG_PREF = "transport_driver_config_v1";
+export const DRIVER_RECORDING_PREF = "transport_driver_recording_v1";
+export const DRIVER_QUEUE_PREF_PREFIX = "transport_driver_queue_v1:";
+
+/** Read a native Preferences string (null on web or any failure). */
+export async function nativePrefGet(key: string): Promise<string | null> {
+  if (!isNativeApp()) return null;
+  try {
+    const { Preferences } = await import("@capacitor/preferences");
+    const { value } = await Preferences.get({ key });
+    return value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Write a native Preferences string (no-op on web). */
+export async function nativePrefSet(key: string, value: string): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    const { Preferences } = await import("@capacitor/preferences");
+    await Preferences.set({ key, value });
+  } catch {
+    /* best effort — localStorage remains the web-side source */
+  }
+}
+
+/** Remove a native Preferences key (no-op on web). */
+export async function nativePrefRemove(key: string): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    const { Preferences } = await import("@capacitor/preferences");
+    await Preferences.remove({ key });
+  } catch {
+    /* best effort */
+  }
+}
+
 type CapacitorGlobal = {
   isNativePlatform?: () => boolean;
 };

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#080b10" />
+    <title>Transport — offline driver</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080b10;
+        --panel: #0e141b;
+        --line: #1e2a36;
+        --text: #e9eff6;
+        --muted: #9db0c3;
+        --accent: #22c55e;
+        --accent-ink: #04150a;
+        --danger: #f87171;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+        font-family: Overpass, system-ui, -apple-system, "Segoe UI", sans-serif; }
+      body { padding: 22px 16px calc(28px + env(safe-area-inset-bottom)); }
+      .wrap { max-width: 440px; margin: 0 auto; }
+      .eyebrow { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+      h1 { font-size: 24px; margin: 6px 0 2px; letter-spacing: -.01em; }
+      .sub { color: var(--muted); font-size: 14px; }
+      .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+        padding: 16px; margin-top: 18px; }
+      .pill { display: inline-flex; align-items: center; gap: 8px; margin-top: 20px;
+        border: 1px solid var(--line); border-radius: 999px; padding: 8px 12px;
+        font-size: 13px; font-weight: 600; color: var(--muted); background: var(--panel); }
+      .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+      .pill.on { color: var(--text); border-color: #1f5132; }
+      .pill.on .dot { background: var(--accent); }
+      .pill.err { color: var(--danger); }
+      .big { width: 100%; margin-top: 14px; border: 0; border-radius: 16px; padding: 22px 18px;
+        font: inherit; font-size: 22px; font-weight: 800; letter-spacing: .06em;
+        cursor: pointer; background: var(--accent); color: var(--accent-ink); }
+      .big.stop { background: #2a1518; color: #fca5a5; border: 1px solid #622a30; }
+      .big:active { transform: translateY(1px); }
+      .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+      .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+      .stat .k { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+      .stat .v { font-family: "B612 Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 18px; font-weight: 700; margin-top: 3px; }
+      .hint { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 14px 0 0; }
+      .btn { border: 1px solid var(--line); background: transparent; color: var(--text);
+        border-radius: 10px; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+      .btn:active { background: #141d27; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <div class="eyebrow">Offline driver recorder</div>
+        <h1 id="driver-name">Offline recorder</h1>
+        <div class="sub" id="vehicle">Checking this device…</div>
+      </header>
+
+      <section id="setup" class="card" hidden>
+        <p class="hint" style="margin-top: 0">
+          This device is not set up for offline recording yet. Open Transport
+          while online as a driver once — after that this screen keeps
+          recording your bus even when the network is down.
+        </p>
+        <button type="button" class="btn" id="retry-btn">Try again</button>
+      </section>
+
+      <section id="recorder" hidden>
+        <div class="pill" id="pill" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="status-text">Not recording</span>
+        </div>
+
+        <button type="button" class="big" id="toggle">START</button>
+
+        <div class="stats">
+          <div class="stat">
+            <div class="k">Recorded</div>
+            <div class="v" id="recorded">0</div>
+          </div>
+          <div class="stat">
+            <div class="k">Queued</div>
+            <div class="v" id="queued">0</div>
+          </div>
+          <div class="stat">
+            <div class="k">GPS</div>
+            <div class="v" id="accuracy">—</div>
+          </div>
+        </div>
+
+        <p class="hint" id="hint"></p>
+      </section>
+    </div>
+    <script src="/offline-driver.js"></script>
+  </body>
+</html>

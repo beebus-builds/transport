@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, RefreshCw, Search } from "lucide-react";
 import LiveMap from "@/components/Map";
 import { distanceMeters, etaMinutes, type LatLng, type LiveBus } from "@/lib/geo";
+import FaresPanel from "./FaresPanel";
 
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
 
@@ -34,12 +35,23 @@ export default function CommuterApp() {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<"all" | "live" | "stale">("all");
   const [followId, setFollowId] = useState<string | null>(null);
+  const [view, setView] = useState<"buses" | "fares">("buses");
+  const meRef = useRef<LatLng | null>(null);
+  const pollRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    meRef.current = me;
+  }, [me]);
 
   useEffect(() => {
     let alive = true;
     async function poll() {
       try {
-        const res = await fetch("/api/live", { cache: "no-store" });
+        const loc = meRef.current;
+        const url = loc
+          ? `/api/live?lat=${loc.lat}&lng=${loc.lng}`
+          : "/api/live";
+        const res = await fetch(url, { cache: "no-store" });
         const data = await res.json();
         if (!alive) return;
         setBuses(Array.isArray(data.buses) ? data.buses : []);
@@ -54,17 +66,23 @@ export default function CommuterApp() {
         }
       }
     }
+    pollRef.current = () => {
+      void poll();
+    };
     poll();
     const id = setInterval(poll, 5000);
     return () => {
       alive = false;
+      pollRef.current = () => {};
       clearInterval(id);
     };
   }, []);
 
   const handleRefresh = () => {
     setRefreshing(true);
-    fetch("/api/live", { cache: "no-store" })
+    const loc = meRef.current;
+    const url = loc ? `/api/live?lat=${loc.lat}&lng=${loc.lng}` : "/api/live";
+    fetch(url, { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         setBuses(Array.isArray(data.buses) ? data.buses : []);
@@ -81,7 +99,12 @@ export default function CommuterApp() {
   useEffect(() => {
     if (!("geolocation" in navigator)) return;
     navigator.geolocation.getCurrentPosition(
-      (pos) => setMe({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      (pos) => {
+        const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        meRef.current = loc;
+        setMe(loc);
+        pollRef.current();
+      },
       () => {},
       { enableHighAccuracy: true, timeout: 8000 }
     );
@@ -198,8 +221,15 @@ export default function CommuterApp() {
     .map((b) => {
       const meters = me
         ? distanceMeters(me, { lat: b.lat, lng: b.lng })
-        : null;
-      const eta = meters == null ? null : etaMinutes(meters);
+        : typeof b.distanceMeters === "number"
+          ? b.distanceMeters
+          : null;
+      const eta =
+        typeof b.etaMinutes === "number"
+          ? b.etaMinutes
+          : meters == null
+            ? null
+            : etaMinutes(meters);
       const age = b.ageSeconds + extraAgeSeconds;
       return { b, meters, eta, age, fresh: age < 15 };
     })
@@ -227,25 +257,62 @@ export default function CommuterApp() {
       <div className="sheet">
         <div className="sheet-head">
           <div>
-            <h1>{me ? "Buses near you" : "Live buses"}</h1>
+            <h1>
+              {view === "fares"
+                ? "Tickets & fares"
+                : me
+                  ? "Buses near you"
+                  : "Live buses"}
+            </h1>
             <p className="hint" aria-live="polite" style={{ margin: "3px 0 0" }}>
-              {buses.length === 0
-                ? "Waiting for the first bus to report"
-                : `${buses.length} bus${buses.length === 1 ? "" : "es"} reporting · updates every 5s`}
+              {view === "fares"
+                ? "Reserve a ticket, pay on board, show the code to your driver"
+                : buses.length === 0
+                  ? "Waiting for the first bus to report"
+                  : `${buses.length} bus${buses.length === 1 ? "" : "es"} reporting · updates every 5s`}
             </p>
           </div>
+          {view === "buses" && (
+            <button
+              className="icon-btn"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              title="Refresh bus positions"
+              aria-label="Refresh bus positions"
+              aria-busy={refreshing}
+            >
+              <RefreshCw size={18} className={refreshing ? "spinning" : undefined} />
+            </button>
+          )}
+        </div>
+
+        <div
+          className="segmented"
+          role="group"
+          aria-label="Commuter view"
+          style={{ marginBottom: 14 }}
+        >
           <button
-            className="icon-btn"
-            onClick={handleRefresh}
-            disabled={refreshing}
-            title="Refresh bus positions"
-            aria-label="Refresh bus positions"
-            aria-busy={refreshing}
+            type="button"
+            aria-pressed={view === "buses"}
+            onClick={() => setView("buses")}
           >
-            <RefreshCw size={18} className={refreshing ? "spinning" : undefined} />
+            Live buses
+            <span className="count">{buses.length}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={view === "fares"}
+            onClick={() => setView("fares")}
+          >
+            Tickets &amp; fares
           </button>
         </div>
 
+        {view === "fares" ? (
+          <FaresPanel />
+        ) : (
+          <>
         {buses.length > 0 && (
           <>
             <div className="search-field" style={{ marginBottom: 10 }}>
@@ -381,17 +448,30 @@ export default function CommuterApp() {
                             ? `${Math.round(meters)} m away`
                             : `${(meters / 1000).toFixed(1)} km away`)
                         : ""}
+                      {b.routeName ? ` · ${b.routeName}` : ""}
                     </span>
                   </span>
                   <span className="state">
                     {following ? "Following" : fresh ? "Live" : "Stale"}
                   </span>
-                  <span>
+                  <span
+                    title={
+                      b.etaSource
+                        ? `ETA source: ${b.etaSource}${
+                            b.nearestStop ? ` · nearest stop ${b.nearestStop}` : ""
+                          }`
+                        : undefined
+                    }
+                  >
                     <span className="eta-v" style={{ display: "block" }}>
                       {eta == null ? "—" : eta}
                     </span>
                     <span className="eta-u" style={{ display: "block" }}>
-                      {eta == null ? "" : "min"}
+                      {eta == null
+                        ? ""
+                        : b.etaSource === "schedule"
+                          ? "sched"
+                          : "min"}
                     </span>
                   </span>
                 </button>
@@ -407,6 +487,8 @@ export default function CommuterApp() {
           <p className="hint mt-4">
             Allow location access to see arrival times from where you are.
           </p>
+        )}
+          </>
         )}
       </div>
     </main>

@@ -1511,3 +1511,135 @@ select.input {
   vertical-align: -4px;
   margin-right: 10px;
 }
+
+/* ---------- fares & tickets ---------- */
+.fare-list,
+.ticket-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fare-card {
+  gap: 10px;
+}
+.fare-card.chosen {
+  border-color: var(--accent);
+}
+.fare-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+}
+.fare-price {
+  font-family: var(--font-mono), ui-monospace, Consolas, monospace;
+  font-size: 17px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--text);
+}
+.fare-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+.fare-form .error,
+.fare-stats + .error {
+  margin: 0;
+}
+.ticket-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ticket-card.active {
+  border-color: #1f5132;
+}
+.ticket-card.inactive {
+  opacity: 0.72;
+}
+.ticket-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.ticket-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 14px;
+}
+.ticket-code {
+  font-family: var(--font-mono), ui-monospace, Consolas, monospace;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  word-break: break-all;
+}
+.fare-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.fare-stats .stat {
+  padding: 8px 10px;
+}
+.fare-stats .stat .v {
+  font-size: 16px;
+}
+.fare-admin-item {
+  align-items: flex-start;
+}
+.fare-admin-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex: none;
+}
+.fare-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.fare-form-grid .field {
+  margin-bottom: 0;
+}
+.fare-form-grid .field.full {
+  grid-column: 1 / -1;
+}
+@media (max-width: 480px) {
+  .fare-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.ticket-check {
+  margin: 0;
+}
+.ticket-check .row-actions {
+  margin-top: 8px;
+}
+.ticket-ok {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #1f5132;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 13.5px;
+}
+.ticket-ok .name {
+  color: var(--accent);
+}

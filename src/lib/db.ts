@@ -74,11 +74,83 @@ export async function publicQuery(text: string, params: any[] = []): Promise<any
 /** Public commuter feed: every active bus, no tenant scope by design. */
 export async function publicLiveBuses(): Promise<any[]> {
   const res = await getPool().query(
-    `select vehicle_id, label, lat, lng, age_seconds
+    `select vehicle_id, label, lat, lng, age_seconds,
+            route_id, route_short_name, route_long_name, operator_id
      from public_live_buses
      order by label`
   );
   return res.rows;
+}
+
+/** Public inputs for the schedule + historical-travel-time ETA engine. */
+export async function publicEtaInputs(): Promise<{
+  stops: any[];
+  trips: any[];
+  speeds: any[];
+}> {
+  const pool = getPool();
+  const [stops, trips, speeds] = await Promise.all([
+    pool.query(
+      `select route_id, direction, sequence, offset_min,
+              stop_id, stop_name, lat, lng
+         from public_route_stops
+        order by route_id, direction, sequence`
+    ),
+    pool.query(
+      `select route_id, direction, day_mask, start_min
+         from public_transit_trips
+        order by route_id, direction, start_min`
+    ),
+    pool.query(
+      `select operator_id, day_of_week, hour_of_day,
+              avg_speed_kmh, samples
+         from public_speed_profile`
+    ),
+  ]);
+  return {
+    stops: stops.rows,
+    trips: trips.rows,
+    speeds: speeds.rows,
+  };
+}
+
+/** Active fare products across every operator (public price board). */
+export async function publicFareProducts(): Promise<any[]> {
+  const res = await getPool().query(
+    `select id, operator_id, operator_name, operator_slug, code, name,
+            description, price, currency, validity_minutes
+       from public_fare_products
+      order by operator_name, price, name`
+  );
+  return res.rows;
+}
+
+/**
+ * Issue a ticket for a product through the SECURITY DEFINER function:
+ * price, currency, tenant and validity are taken from the active product,
+ * never from the request body. Returns null when the product is unknown or
+ * inactive.
+ */
+export async function issuePublicTicket(
+  productId: string,
+  code: string,
+  holderName: string | null,
+  holderPhone: string | null
+): Promise<any | null> {
+  const res = await getPool().query(
+    `select * from public_issue_ticket($1, $2, $3, $4)`,
+    [productId, code, holderName, holderPhone]
+  );
+  return res.rows[0] ?? null;
+}
+
+/** Public ticket status by capability code (no holder phone returned). */
+export async function publicTicketLookup(code: string): Promise<any | null> {
+  const res = await getPool().query(
+    `select * from public_ticket_lookup($1)`,
+    [code]
+  );
+  return res.rows[0] ?? null;
 }
 
 export type LimitResult = { ok: boolean; retryAfterMs: number };

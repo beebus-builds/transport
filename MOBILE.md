@@ -12,17 +12,28 @@ add native behaviour on top:
   WebView `fetch` in the background. See `src/lib/native.ts` and
   `src/app/driver/DriverApp.tsx`.
 - Splash screen + status bar (`src/components/NativeShell.tsx`), haptics on
-  START/STOP, an offline fallback page (`mobile-www/offline.html`), and the
-  PWA install banner/service worker are disabled inside the shell
-  (`src/components/PwaManager.tsx`).
+  START/STOP, an offline fallback **driver recorder** (`mobile-www/offline.html`
+  + `mobile-www/offline-driver.js`), and the PWA install banner/service worker
+  are disabled inside the shell (`src/components/PwaManager.tsx`).
+- **Offline recording without signal:** when the remote server cannot be
+  reached at all (cold start in a dead zone), the shell shows the bundled
+  recorder instead of a blank error page. It reads the driver config and
+  writes GPS fixes to a local queue in Capacitor `Preferences`
+  (`@capacitor/preferences`), then hands off to the live `/driver?resume=1`
+  page when the network returns so the queued pings replay in order. The
+  same recorder is precached as `/offline-driver.html` by the PWA service
+  worker for browser installs. Older native builds without the Preferences
+  plugin still use the recorder with local-only storage until rebuilt after
+  `npx cap sync`.
 
 ## Consequences of the remote-URL design — read this first
 
 - **Web deploys update the mobile apps instantly.** Push to Vercel and every
   installed app shows the new version on next launch. No store rebuild.
-- The apps need internet to load (there is no bundled copy of the Next.js
-  app — it is a server app with API routes and a database, so it cannot be
-  statically exported).
+- The apps need internet to load the live Next.js app (there is no bundled
+  copy of the server app - it has API routes and a database, so it cannot be
+  statically exported). The bundled offline recorder still captures GPS
+  fixes locally without signal and replays them once the live app is back.
 - The server URL is baked into the native projects at `cap sync` time
   (`capacitor.config.json`). Change domain →
   `CAPACITOR_SERVER_URL=https://your-domain npx cap sync` → rebuild →
@@ -258,7 +269,8 @@ Actions runner, `.github/workflows/ios.yml`, which produces an unsigned
   is complete, `cap sync ios` on the Mac recreates the links.
 - **White/blank app** — the WebView could not reach the server URL.
   Confirm the URL in `capacitor.config.ts` is reachable and deployed,
-  re-run `npx cap sync`, rebuild. Offline builds show `offline.html`.
+  re-run `npx cap sync`, rebuild. Offline builds show the offline driver
+  recorder (`offline.html`).
 - **Driver pings stop when the screen locks (Android)** — grant
   *Allow all the time* location, allow the background notification, and
   exempt Transport from battery optimisation (OEM battery savers are the
@@ -280,7 +292,16 @@ Actions runner, `.github/workflows/ios.yml`, which produces an unsigned
   screenshots are in `store-assets/` (`screenshot-home.png`,
   `screenshot-login.png`, `screenshot-driver.png`).
 - Not yet verified: tapping START with the *new* background-geolocation
-  code (it only runs after the web app is deployed — see above) and any
+  code (it only runs after the web app is deployed - see above) and any
   iOS build/run (needs macOS/Xcode). Before submitting, run the device
-  checklist in the store sections above — especially the screen-locked
-  driver broadcast, on both platforms.
+  checklist in the store sections above - especially the screen-locked
+  driver broadcast and an airplane-mode/cold-start test of the offline
+  driver recorder (PWA and native), on both platforms.
+- Feature 2-4 checks passed locally: `npx tsc --noEmit`, `npm run build`,
+  `npm run db:push`, `npm run db:features`, and `node scripts/smoke.mjs`
+  (27/27: schedule/history ETA on `/api/live` + `/api/eta`, server-priced
+  ticket issuance, public status lookup, driver validation + single-use
+  rejection, operator fare/ticket APIs, offline recorder assets served).
+  `npx cap sync android` registered `@capacitor/preferences@9.0.2`; iOS
+  SPM sync on Windows hits the known symlink restriction and will regenerate
+  on macOS/CI. Rebuild signed APK/AAB and sync iOS before device testing.

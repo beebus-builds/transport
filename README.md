@@ -154,6 +154,7 @@ hand-rolled (no dependency); Web Push sending uses `web-push` server-side:
 | Icons (192/512/maskable/Apple) | `public/icons/`, generated from `icon.svg` by `node scripts/gen-icons.mjs` |
 | Service worker | `public/sw.js`, registered in production only by `src/components/PwaManager.tsx` |
 | Offline page | `public/offline.html` (zero external assets) |
+| Offline driver recorder | `public/offline-driver.html` + `public/offline-driver.js` (zero external assets, precached by the SW) |
 | Install / update prompts | `PwaManager` banner; iOS gets Share → Add to Home Screen guidance |
 | Push alerts ("BUS-01 is 4 min away") | `src/lib/push.ts` + `/api/push/subscribe\|unsubscribe`; Notify button on `/commuter` |
 
@@ -171,11 +172,22 @@ pings that fail in a tunnel/dead zone are persisted to a local queue and
 replayed in order when signal returns (paced by the server's `Retry-After`
 when the token bucket bites; entries older than 15 min are dropped).
 
+Offline driver recorder: if a driver opens `/driver` with no network at all
+(cold start in a dead zone), the service worker serves the static
+`/offline-driver.html` recorder instead of a cached authenticated page. It
+reads only the device-local driver config, keeps recording GPS fixes into the
+same per-user queue and redirects back to `/driver?resume=1` when the app is
+reachable again. In the native Capacitor shell the same recorder runs from
+`mobile-www/offline.html`, storing config/queue/recording state in Capacitor
+Preferences so pings survive the origin gap and merge into the live app on
+return. Existing installed native builds fall back to local-only storage until
+rebuilt after `npx cap sync`.
+
 Push alerts: a commuter taps **Notify me when a bus is close** on `/commuter`
 (location permission + notification permission), which stores a Web Push
 subscription with the rider's location. There is no cron worker — dispatch
 rides driver ingest: every accepted position ping checks nearby subscribers
-and sends "BUS-01 is 4 min away" (same naive ETA as the map) at most once per
+and sends "BUS-01 is 4 min away" (same schedule/history ETA as the map) at most once per
 bus per subscriber every 10 minutes. Dead endpoints (404/410) are deleted;
 other failures release the throttle so the next ping retries. Requires
 `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` (plus the public key again as
@@ -189,6 +201,40 @@ location never alert.
 npm run build && npm start   # the SW only registers in production builds
 ```
 
+## Schedule + historical ETA engine
+
+`GET /api/live?lat=<lat>&lng=<lng>` and `GET /api/eta?lat&lng[&vehicleId]`
+return arrival estimates from `src/lib/eta.ts`, which first looks for the
+vehicle's active route/timetable (`transit_routes`, `transit_stops`,
+`transit_route_stops`, `transit_trips`), matches the next scheduled stop
+departure, and blends recent per-hour travel-time samples ingested from live
+driver pings (`travel_time_samples`). Without a route or enough history it
+falls back to observed recent speed and then straight-line distance at city
+speed, reporting `etaSource` (`schedule`, `history`, `estimate`, etc.).
+
+Load schedules with the GTFS-lite importer:
+
+```bash
+npm run db:features
+npm run gtfs:import -- --operator demo --dir ./gtfs-feed
+```
+
+`scripts/gtfs-import.mjs` accepts a folder with standard GTFS `routes.txt`,
+`stops.txt`, `stop_times.txt`, `trips.txt` (and optional `shapes.txt`) and
+upserts them into the active operator's tenant.
+
+## Tickets & fares
+
+The fare model is **pay on board**: there is no payment processor and no card
+data touches the server. Operators publish fare products (price, currency,
+validity, active flag) from `/operator`; riders reserve a ticket on `/commuter`
+(`POST /api/tickets`), pay the conductor when boarding, show the capability
+code to the driver, and the driver enters/validates it at `/driver`
+(`POST /api/tickets/validate`, tenant-scoped by RLS). Ticket price, currency
+and validity are always copied server-side from the **active** fare product by
+`public_issue_ticket` - request body price fields are ignored. Public status
+lookup (`GET /api/tickets?code=...`) exposes status only, not phone numbers.
+
 ## Local development
 
 ```bash
@@ -196,6 +242,7 @@ npm install
 cp .env.example .env.local     # then fill in DATABASE_URL + AUTH_SECRET
 npm run db:push                # create tables + views
 npm run db:seed                # demo operator, buses, drivers
+npm run db:features            # demo route/timetable + fare products (optional)
 npm run dev
 ```
 
@@ -222,6 +269,8 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run db:push` | apply `db/schema.sql` |
 | `npm run db:seed` | insert demo tenant + accounts |
+| `npm run db:features` | seed demo route/timetable + fare products (idempotent) |
+| `npm run gtfs:import -- --operator <slug> --dir <gtfs-dir>` | import GTFS-lite routes/stops/trips/stop_times |
 | `node scripts/smoke.mjs` | end-to-end API smoke test |
 | `node scripts/driver-handover-test.mjs` | operator→driver handover lifecycle (create, forced change, revoke, reset) |
 | `node scripts/rls-test.mjs` | proves tenants cannot see each other |
@@ -239,7 +288,14 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 | `POST` | `/api/auth/change-password` | any user | change own password (clears forced-change, revokes other sessions) |
 | `GET` | `/api/auth/me` | — | current (live) session |
 | `POST` | `/api/positions` | driver | ingest one position (403 until password changed / bus assigned) |
-| `GET` | `/api/live` | public | every live bus |
+| `GET` | `/api/live?lat=&lng=` | public | every live bus (+ ETA when coordinates given) |
+| `GET` | `/api/eta?lat=&lng=&vehicleId=` | public | schedule/history ETA for one or all buses |
+| `GET` | `/api/fares` | public | active fare products across operators |
+| `POST` | `/api/tickets` | public | reserve a ticket from an active fare product (server-priced) |
+| `GET` | `/api/tickets?code=` | public | ticket status lookup by capability code |
+| `POST` | `/api/tickets/validate` | driver | validate/consume a ticket on the driver's assigned bus |
+| `GET` / `POST` / `PATCH` | `/api/operator/fares` | operator | list / create / publish or edit fare products |
+| `GET` | `/api/operator/tickets` | operator | recent tenant tickets + 24h issued/used/revenue stats |
 | `POST` | `/api/shift` | driver | start / end a shift |
 | `GET` | `/api/operator/vehicles` | operator | fleet + latest position |
 | `POST` | `/api/operator/vehicles` | operator | add a bus |
@@ -260,6 +316,14 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
   the server, `seq` for ordering, indexed `(vehicle_id, device_ts desc)`.
 - **`public_live_buses`** — a view exposing only `vehicle_id`, `label`, position
   and freshness. No driver identity, no fares. This is what commuters read.
+- **`transit_routes` / `transit_stops` / `transit_route_stops` / `transit_trips`**
+  - tenant-scoped schedule data (GTFS-lite), published through public views for
+  the ETA engine.
+- **`travel_time_samples`** - observed segment travel times sampled from live
+  driver pings, used to tune schedule-based ETAs by day/hour.
+- **`fare_products` / `fare_tickets`** - tenant-scoped fare board and issued
+  tickets; anonymous access only through the pinned `SECURITY DEFINER`
+  functions `public_issue_ticket` / `public_ticket_lookup`.
 - **`push_subscriptions` / `push_alerts`** — anonymous commuter Web Push
   endpoints + rider location, and the per-(subscription, vehicle) throttle
   stamps. No tenant scope by design; the endpoint itself is the secret.
@@ -294,6 +358,7 @@ one atomic upsert that refills a token bucket by elapsed time:
 | `login:acct:<email>` | 10 | 6/min | Brute force on one account, even from rotating IPs. |
 | `login:ip:<ip>` | 100 | 60/min | One host spraying many accounts. |
 | `pushsub:<ip>` | 20 | 1/min | Push subscribe/unsubscribe is a rare user action; this stops table-spraying without ever bothering a real rider. |
+| `ticket:<ip>` | 10 | 12/min | Anonymous ticket issuance is low-volume; prevents a single host from flooding the ticket table. |
 
 Login is deliberately **two** buckets. Keying it on IP alone would log out an
 entire depot, school or carrier-NAT block the moment a shift starts — the exact
@@ -315,8 +380,8 @@ and grants it only `SELECT/INSERT/UPDATE/DELETE` plus `EXECUTE` on
 
 ### Known limitations (next up)
 
-- The ETA is distance ÷ assumed city speed — replace with a schedule + history
-  engine.
+- ETA accuracy depends on imported schedules and enough recent travel-time
+  samples; sparse routes fall back to observed speed / straight-line estimate.
 - Even as an installed PWA, screen-lock suspends browser JS (the Wake Lock
   only covers the idle-timeout case) — production driver tracking therefore
   runs in the native apps below.
@@ -330,7 +395,8 @@ update the installed apps instantly. Native-only behaviour:
 with the screen locked (Android foreground service / iOS location
 background mode), position pings go through `CapacitorHttp` (WebView
 `fetch` is throttled in the background), plus splash screen, haptics and
-an offline fallback (`mobile-www/offline.html`). All wiring is in
+an offline fallback recorder (`mobile-www/offline.html` + `offline-driver.js`)
+bridged to the live app through `@capacitor/preferences`. All wiring is in
 `src/lib/native.ts`.
 
 ```bash
@@ -364,6 +430,7 @@ Do **not** put the owner `DATABASE_URL` on Vercel. Run migrations locally
 ```bash
 npm run db:push      # schema, RLS, app_runtime role
 npm run db:seed      # demo tenant + accounts
+npm run db:features  # optional demo timetable + fare products
 ```
 
 `db:push` needs `DATABASE_URL` and `APP_DB_PASSWORD`; the app only needs
@@ -383,4 +450,5 @@ npm run db:seed      # demo tenant + accounts
 - [x] Schedule-aware ETA engine
 - [x] Push alerts ("bus is 4 min away") — Web Push dispatched on driver ingest
 - [x] Capacitor shell for background GPS (see below)
-- [ ] Tickets and fares
+- [x] Offline driver recorder (PWA + Capacitor Preferences bridge)
+- [x] Tickets and fares (pay-on-board, operator fare board)

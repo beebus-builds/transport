@@ -6,6 +6,13 @@ export type LiveBus = {
   lat: number;
   lng: number;
   ageSeconds: number;
+  routeId?: string | null;
+  routeName?: string | null;
+  routeLongName?: string | null;
+  etaMinutes?: number | null;
+  etaSource?: "schedule" | "history" | "schedule+history" | "estimate" | null;
+  distanceMeters?: number | null;
+  nearestStop?: string | null;
 };
 
 /** Great-circle distance in metres. */

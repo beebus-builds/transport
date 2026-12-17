@@ -5,8 +5,9 @@
  *  - Navigations: network-first (8s timeout). Public pages (/, /commuter,
  *    /login) fall back to their last cached copy, then to /offline.html.
  *    Authenticated dynamic pages (/driver, /operator) are NEVER cached as
- *    pages — offline they get the offline page, so one user's shell can
- *    never be served to the next user on a shared device.
+ *    pages — offline /driver gets the static /offline-driver.html recorder,
+ *    which reads only locally-stored config + queue (no other user's shell
+ *    can ever be served). Other authenticated pages get /offline.html.
  *  - /api/*: network only, never cached. Live bus positions must not be
  *    served stale as if fresh, and POSTs (positions, shifts, auth) pass
  *    straight through.
@@ -26,14 +27,17 @@
  * Bump the cache version strings below when a strategy changes shape.
  */
 
-const STATIC_CACHE = "transport-static-v1";
+const STATIC_CACHE = "transport-static-v2";
 const PAGE_CACHE = "transport-pages-v1";
 const MAP_CACHE = "transport-map-v1";
 const CURRENT_CACHES = [STATIC_CACHE, PAGE_CACHE, MAP_CACHE];
 
 const OFFLINE_URL = "/offline.html";
+const OFFLINE_DRIVER_URL = "/offline-driver.html";
 const PRECACHE = [
   OFFLINE_URL,
+  OFFLINE_DRIVER_URL,
+  "/offline-driver.js",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/icon-maskable-512.png",
@@ -168,15 +172,34 @@ async function staleWhileRevalidate(request, cacheName, maxEntries) {
   return cached || network;
 }
 
+async function offlineDriverFallback() {
+  const cache = await caches.open(STATIC_CACHE);
+  return (
+    (await cache.match(OFFLINE_DRIVER_URL)) ||
+    (await cache.match(OFFLINE_URL)) ||
+    new Response("You are offline.", {
+      status: 503,
+      headers: { "Content-Type": "text/plain" },
+    })
+  );
+}
+
 async function handleNavigation(request) {
   const url = new URL(request.url);
   const cacheable = CACHEABLE_PAGES.has(url.pathname);
+  const driverPath =
+    url.pathname === "/driver" ||
+    url.pathname.startsWith("/driver/") ||
+    url.pathname === OFFLINE_DRIVER_URL;
   // Cache.put() rejects navigate-mode Request objects in Chrome — key pages
   // by a plain Request for the same URL instead, and never let a cache
   // write failure break the navigation itself.
   const pageKey = new Request(url.href);
   try {
     const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
+    if (driverPath && (!response || response.status >= 500)) {
+      return await offlineDriverFallback();
+    }
     if (cacheable && response && response.ok) {
       try {
         const cache = await caches.open(PAGE_CACHE);
@@ -187,6 +210,7 @@ async function handleNavigation(request) {
     }
     return response;
   } catch {
+    if (driverPath) return await offlineDriverFallback();
     if (cacheable) {
       const cache = await caches.open(PAGE_CACHE);
       const cached = await cache.match(pageKey);
@@ -233,6 +257,13 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate") {
     event.respondWith(handleNavigation(request));
+    return;
+  }
+
+  // The offline recorder's static assets are precached and must render even
+  // when /driver itself could not be fetched.
+  if (url.pathname === "/offline-driver.js" || url.pathname === "/offline-driver.html") {
+    event.respondWith(cacheFirst(request, STATIC_CACHE));
     return;
   }
 

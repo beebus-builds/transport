@@ -61,6 +61,8 @@ await client.query(`
   grant select, insert, update, delete on all tables in schema public to app_runtime;
   grant usage, select on all sequences in schema public to app_runtime;
   grant execute on function auth_lookup(text) to app_runtime;
+  grant execute on function public_issue_ticket(uuid, text, text, text) to app_runtime;
+  grant execute on function public_ticket_lookup(text) to app_runtime;
   alter default privileges in schema public
     grant select, insert, update, delete on tables to app_runtime;
   alter default privileges in schema public

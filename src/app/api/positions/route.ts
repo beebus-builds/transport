@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { withTenant, consumeToken } from "@/lib/db";
 import { resolveSession } from "@/lib/session";
 import { dispatchBusPush } from "@/lib/push";
+import { distanceMeters } from "@/lib/geo";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -81,6 +82,58 @@ export async function POST(req: Request) {
 
   let vehicleLabel = "Your bus";
   await withTenant(session.operatorId, async (q) => {
+    const vehicleRows = await q(
+      `select label, route_id from vehicles where id = $1 limit 1`,
+      [session.vehicleId]
+    );
+    if (vehicleRows[0]?.label) vehicleLabel = vehicleRows[0].label;
+    const routeId = (vehicleRows[0]?.route_id as string | null) ?? null;
+
+    // Historical travel-time sample from the previous ping for this bus.
+    // Only consecutive movement (2–120s, 15m–3km, plausible city speed) is
+    // useful; gaps from tunnels/offline shifts are ignored. The weekday/hour
+    // are Kathmandu local time, matching the ETA engine's clock.
+    const prevRows = await q(
+      `select lat, lng,
+              extract(epoch from ($2::timestamptz - device_ts))::float8 as dt_s
+         from positions
+        where vehicle_id = $1 and device_ts < $2::timestamptz
+        order by device_ts desc
+        limit 1`,
+      [session.vehicleId, deviceTs]
+    );
+    const prev = prevRows[0];
+    if (prev) {
+      const dt = Number(prev.dt_s);
+      const meters = distanceMeters(
+        { lat: Number(prev.lat), lng: Number(prev.lng) },
+        { lat, lng }
+      );
+      if (dt >= 2 && dt <= 120 && meters >= 15 && meters <= 3000) {
+        const speedKmh = meters / 1000 / (dt / 3600);
+        if (speedKmh >= 2 && speedKmh <= 90) {
+          await q(
+            `insert into travel_time_samples
+               (operator_id, vehicle_id, route_id, day_of_week, hour_of_day,
+                distance_m, duration_s, speed_kmh)
+             values ($1, $2, $3,
+                     extract(dow from $4::timestamptz at time zone 'Asia/Kathmandu')::smallint,
+                     extract(hour from $4::timestamptz at time zone 'Asia/Kathmandu')::smallint,
+                     $5, $6, $7)`,
+            [
+              session.operatorId,
+              session.vehicleId,
+              routeId,
+              deviceTs,
+              meters,
+              dt,
+              speedKmh,
+            ]
+          );
+        }
+      }
+    }
+
     await q(
       `insert into positions
          (operator_id, vehicle_id, driver_id, trip_id, lat, lng, accuracy, speed, seq, device_ts)
@@ -98,10 +151,6 @@ export async function POST(req: Request) {
         deviceTs,
       ]
     );
-    const rows = await q(`select label from vehicles where id = $1 limit 1`, [
-      session.vehicleId,
-    ]);
-    if (rows[0]?.label) vehicleLabel = rows[0].label;
   });
 
   // Commuter push alerts ride this ping: no cron worker to babysit, and
