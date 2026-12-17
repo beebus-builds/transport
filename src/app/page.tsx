@@ -202,6 +202,8 @@ export default async function Home() {
             <Link href="/driver">Driver</Link>
             {" · "}
             <Link href="/operator">Operator</Link>
+            {" · "}
+            <Link href="/privacy">Privacy</Link>
           </span>
         </div>
       </footer>

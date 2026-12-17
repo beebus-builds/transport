@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Transport</string>
+    <string name="title_activity_main">Transport</string>
+    <string name="package_name">com.beebus.transport</string>
+    <string name="custom_url_scheme">com.beebus.transport</string>
+    <!-- Shown on the persistent notification while a driver broadcasts
+         in the background (background-geolocation plugin). -->
+    <string name="capacitor_background_geolocation_notification_channel_name">Driver location sharing</string>
+</resources>

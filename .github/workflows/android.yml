@@ -1,0 +1,76 @@
+name: Android build
+
+# Builds a signed release APK + AAB when keystore secrets are present,
+# otherwise an unsigned release + debug APK (still installable for testing).
+# Secrets (optional, for Play uploads):
+#   ANDROID_KEYSTORE_BASE64  base64 of android/upload-keystore.jks
+#   ANDROID_KEYSTORE_PASSWORD
+#   ANDROID_KEY_ALIAS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "ios/**"
+      - "mobile-www/**"
+      - "capacitor.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/android.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Install Android SDK 37
+        run: |
+          yes | sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0" "build-tools;36.0.0"
+
+      - name: Restore release keystore (if secret configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/upload-keystore.jks
+            printf '%s\n' \
+              "storeFile=upload-keystore.jks" \
+              "storePassword=$ANDROID_KEYSTORE_PASSWORD" \
+              "keyAlias=$ANDROID_KEY_ALIAS" \
+              "keyPassword=$ANDROID_KEYSTORE_PASSWORD" \
+              > android/keystore.properties
+            echo "Signed release build enabled."
+          else
+            echo "No keystore secret — release artifacts will be unsigned."
+          fi
+
+      - run: npm ci
+      - run: npx cap sync android
+
+      - name: Build debug APK, release APK and release AAB
+        working-directory: android
+        run: ./gradlew assembleDebug assembleRelease bundleRelease --console=plain
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-build
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error

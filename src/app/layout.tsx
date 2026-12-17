@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Overpass, B612_Mono } from "next/font/google";
 import PwaManager from "@/components/PwaManager";
+import NativeShell from "@/components/NativeShell";
 import "./globals.css";
 
 // Overpass is the open digitisation of Highway Gothic — the typeface
@@ -61,6 +62,7 @@ export default function RootLayout({
       <body>
         {children}
         <PwaManager />
+        <NativeShell />
       </body>
     </html>
   );

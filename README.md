@@ -227,6 +227,8 @@ Sign in as a driver and tap **START** to broadcast. No phone handy? Use
 | `node scripts/rls-test.mjs` | proves tenants cannot see each other |
 | `node scripts/ratelimit-test.mjs` | proves the token buckets actually bite |
 | `node scripts/gen-icons.mjs` | regenerate PWA PNG icons from `public/icons/icon.svg` |
+| `npm run android:apk` / `android:aab` | signed release APK / Play AAB (see [MOBILE.md](MOBILE.md)) |
+| `npm run mobile:sync` | sync Capacitor config/plugins into `android/` + `ios/` |
 
 ## API
 
@@ -316,68 +318,35 @@ and grants it only `SELECT/INSERT/UPDATE/DELETE` plus `EXECUTE` on
 - The ETA is distance ÷ assumed city speed — replace with a schedule + history
   engine.
 - Even as an installed PWA, screen-lock suspends browser JS (the Wake Lock
-  only covers the idle-timeout case). Wrap in **Capacitor** with
-  `background-geolocation` for always-on production tracking.
+  only covers the idle-timeout case) — production driver tracking therefore
+  runs in the native apps below.
 
-## Capacitor shell for background GPS
+## Mobile apps (Android APK/AAB + iOS, Capacitor)
 
-The driver app uses browser geolocation which pauses when the screen locks. The
-Capacitor shell wraps the PWA in a native Android/iOS app that can keep
-location tracking in the background.
-
-### Build
-
-```bash
-npm run build
-npx cap add android    # or ios
-npx cap copy
-npx cap open android   # opens Android Studio
-```
-
-### Android manifest (required for background location)
-
-Add to `android/app/src/main/AndroidManifest.xml`:
-
-```xml
-<!-- Background location for always-on GPS tracking -->
-<uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-```
-
-The app will request "Allow all the time" permission on first start. Without it,
-the app gracefully degrades to foreground-only tracking.
-
-### iOS entitlements (required)
-
-In Xcode, enable:
-
-- **Signing & Capabilities → Background Modes → Location updates**
-- **Info.plist → NSLocationAlwaysAndWhenInUseUsageDescription**
-
-### Production build
+Committed native projects in `android/` and `ios/` wrap the deployed web
+app (Capacitor 9, `server.url` in `capacitor.config.ts`), so web deploys
+update the installed apps instantly. Native-only behaviour:
+`@capacitor-community/background-geolocation` keeps driver GPS running
+with the screen locked (Android foreground service / iOS location
+background mode), position pings go through `CapacitorHttp` (WebView
+`fetch` is throttled in the background), plus splash screen, haptics and
+an offline fallback (`mobile-www/offline.html`). All wiring is in
+`src/lib/native.ts`.
 
 ```bash
-# Android
-cd android
-./gradlew assembleRelease
-# Output: android/app/build/outputs/apk/release/app-release.apk
-
-# iOS
-npx cap open ios
-# Archive in Xcode, distribute via TestFlight or App Store
+npm run mobile:keystore   # once: Play upload key (git-ignored files — back them up)
+npm run android:apk       # signed release APK (sideload/testing)
+npm run android:aab       # signed AAB (Google Play upload)
+npx cap sync ios && npx cap open ios   # macOS + Xcode for iOS/TestFlight
 ```
 
-### How it works
-
-- The driver taps **START** and the app begins tracking
-- `Capacitor.Plugins.Geolocation.watchPosition()` runs even when the screen is locked
-- Positions are buffered offline (like the PWA) and sent when network returns
-- No mobile data cost for the driver — the operator's SIM covers it
-
-### Limitations
-
-- iOS: Background location requires user to grant "Always" permission
-- Android: Users must manually grant background location in Settings (not auto-prompted)
+Requires JDK 21 and Android SDK 37. The web app must be deployed before
+the native pages (including the new native code paths) can run — the
+shell loads the live URL, not a bundled copy. Full build, signing and
+Play Store / App Store submission checklists (data-safety answers,
+background-location declaration, listing copy, review notes):
+**[MOBILE.md](MOBILE.md)**. CI builds live in
+`.github/workflows/android.yml` / `ios.yml`.
 
 Set these environment variables on the Vercel project:
 

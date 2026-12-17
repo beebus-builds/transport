@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { isNativeApp } from "@/lib/native";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -52,6 +53,13 @@ export default function PwaManager() {
   const expectingReload = useRef(false);
 
   useEffect(() => {
+    // Inside the Android/iOS shell there is nothing to install (the user
+    // already has the app) and a service worker must not get between the
+    // WebView and the live server — skip PWA install/update machinery.
+    if (isNativeApp()) {
+      setStandalone(true);
+      return;
+    }
     setStandalone(isStandalone());
     setIos(isIOS());
     setInstallDismissed(installDismissedRecently());

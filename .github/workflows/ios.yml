@@ -1,0 +1,54 @@
+name: iOS build (simulator)
+
+# iOS can only be compiled on macOS with Xcode. This workflow builds an
+# UNSIGNED simulator .app for smoke-testing on every manual run.
+# Submitting to the App Store / TestFlight still requires signing with
+# your Apple Developer team — see MOBILE.md ("iOS").
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - "mobile-www/**"
+      - "capacitor.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/ios.yml"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npx cap sync ios
+
+      - name: Build for simulator (unsigned)
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Release \
+            build CODE_SIGNING_ALLOWED=NO \
+            | tail -30
+
+      - name: Zip simulator app
+        run: |
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -name "App.app" -path "*Release-iphonesimulator*" | head -1)
+          echo "Built: $APP"
+          ditto -c -k --keepParent "$APP" Transport-Simulator.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-build
+          path: Transport-Simulator.zip
+          if-no-files-found: error

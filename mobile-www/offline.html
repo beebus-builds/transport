@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Transport — offline</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #080b10; color: #e9eff6;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      .wrap { min-height: 100%; display: grid; place-items: center; padding: 24px; box-sizing: border-box; }
+      .card { max-width: 420px; text-align: center; }
+      .bus { font-size: 44px; line-height: 1; }
+      h1 { font-size: 22px; margin: 14px 0 8px; }
+      p { color: #9db0c3; line-height: 1.5; margin: 0 0 20px; }
+      button { background: #22c55e; color: #04150a; border: 0; border-radius: 12px;
+        padding: 14px 22px; font-size: 16px; font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card">
+        <div class="bus" aria-hidden="true">🚌</div>
+        <h1>You're offline</h1>
+        <p>Transport couldn't reach the live bus feed. Check your connection
+           and try again — buses keep driving, we'll catch up as soon as
+           you're back.</p>
+        <button type="button" onclick="window.location.replace('https://transport-bibash-poudel-s-projects.vercel.app/')">
+          Try again
+        </button>
+      </div>
+    </div>
+    <script>
+      // If the native shell is listening, dismiss the splash screen so this
+      // page is actually visible instead of an endless loading screen.
+      try {
+        window.Capacitor &&
+          window.Capacitor.Plugins &&
+          window.Capacitor.Plugins.SplashScreen &&
+          window.Capacitor.Plugins.SplashScreen.hide();
+      } catch (e) { /* plain browser: nothing to hide */ }
+    </script>
+  </body>
+</html>
